@@ -8,6 +8,8 @@ import { ListingsPage } from './pages/ListingsPage';
 import { PositionsPage } from './pages/PositionsPage';
 import { SettingsPage } from './pages/SettingsPage';
 
+const MAX_LOGS = 100;
+
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [signalTab, setSignalTab] = useState('all');
@@ -21,6 +23,7 @@ export default function App() {
   const [pnl, setPnl] = useState({ realized_pnl: 0, unrealized_pnl: 0, total_pnl: 0 });
   const [exchangeSettings, setExchangeSettings] = useState({});
   const [strategies, setStrategies] = useState([]);
+  const [scannerLogs, setScannerLogs] = useState([]);
 
   const [newListings, setNewListings] = useState([]);
   const [upcomingListings, setUpcomingListings] = useState([]);
@@ -58,6 +61,9 @@ export default function App() {
           if (idx >= 0) { const updated = [...prev]; updated[idx] = message.data; return updated; }
           return [message.data, ...prev];
         });
+        break;
+      case 'scanner_log':
+        setScannerLogs(prev => [...prev.slice(-(MAX_LOGS - 1)), message.data]);
         break;
       default: break;
     }
@@ -106,6 +112,7 @@ export default function App() {
 
   const handleStartScanner = async () => {
     try {
+      setScannerLogs([]);
       await api('/api/scanner/start', { method: 'POST', body: JSON.stringify(scannerConfig) });
       setScannerRunning(true);
       setGlobalError(null);
@@ -116,6 +123,22 @@ export default function App() {
     try {
       await api('/api/scanner/stop', { method: 'POST' });
       setScannerRunning(false);
+    } catch (error) { setGlobalError(error.message); }
+  };
+
+  const handleClearSignals = async () => {
+    try {
+      await api('/api/signals', { method: 'DELETE' });
+      setSignals([]);
+      setVirginSignals([]);
+    } catch (error) { setGlobalError(error.message); }
+  };
+
+  const handleDeleteSignal = async (signalId) => {
+    try {
+      await api(`/api/signals/${signalId}`, { method: 'DELETE' });
+      setSignals(prev => prev.filter(s => s.id !== signalId));
+      setVirginSignals(prev => prev.filter(s => s.id !== signalId));
     } catch (error) { setGlobalError(error.message); }
   };
 
@@ -177,7 +200,8 @@ export default function App() {
             signalTab={signalTab} setSignalTab={setSignalTab}
             scannerRunning={scannerRunning} scannerConfig={scannerConfig} setScannerConfig={setScannerConfig}
             onStartScanner={handleStartScanner} onStopScanner={handleStopScanner}
-            strategies={strategies}
+            strategies={strategies} scannerLogs={scannerLogs}
+            onClearSignals={handleClearSignals} onDeleteSignal={handleDeleteSignal}
           />
         )}
 
@@ -185,6 +209,7 @@ export default function App() {
           <SignalsPage
             signals={signals} virginSignals={virginSignals}
             signalTab={signalTab} setSignalTab={setSignalTab}
+            onClearSignals={handleClearSignals} onDeleteSignal={handleDeleteSignal}
           />
         )}
 

@@ -1,24 +1,24 @@
 """
 Listings Monitor
-Tracks new and upcoming coin listings across multiple exchanges
+Tracks new and upcoming coin listings across multiple exchanges.
 
-Features:
-- Monitor recently listed coins
-- Track announced/upcoming listings with countdown
-- Aggregate listings from multiple exchanges
+Optimized to cache results and use batch-efficient detection:
+- Instead of checking every symbol's klines, gets all symbols then batch-checks
+  only those not seen before or recently added
+- Results are cached for 30 minutes to avoid repeated slow API calls
 """
 
 import asyncio
 import aiohttp
 from datetime import datetime, timedelta
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict
 from dataclasses import dataclass, asdict
-from enum import Enum
-import re
 import logging
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+CACHE_TTL_MINUTES = 30
 
 
 @dataclass
@@ -33,7 +33,7 @@ class NewListing:
     first_price: Optional[float] = None
     current_price: Optional[float] = None
     price_change_pct: Optional[float] = None
-    
+
     def to_dict(self) -> dict:
         d = asdict(self)
         d['listing_date'] = self.listing_date.isoformat()
@@ -51,352 +51,247 @@ class UpcomingListing:
     trading_pairs: List[str]
     countdown_hours: float
     countdown_text: str
-    source: str  # 'official', 'aggregator', 'manual'
-    
+    source: str
+
     def to_dict(self) -> dict:
         d = asdict(self)
         d['listing_date'] = self.listing_date.isoformat()
         return d
-    
+
     @staticmethod
     def calculate_countdown(listing_date: datetime) -> tuple:
-        """Calculate countdown text and hours remaining"""
         now = datetime.utcnow()
         delta = listing_date - now
-        
         if delta.total_seconds() <= 0:
             return 0, "Listed"
-        
         hours = delta.total_seconds() / 3600
-        
         if hours < 1:
-            minutes = int(delta.total_seconds() / 60)
-            return hours, f"{minutes}m"
+            return hours, f"{int(delta.total_seconds() / 60)}m"
         elif hours < 24:
             return hours, f"{int(hours)}h {int((hours % 1) * 60)}m"
         else:
-            days = int(hours / 24)
-            remaining_hours = int(hours % 24)
-            return hours, f"{days}d {remaining_hours}h"
+            return hours, f"{int(hours / 24)}d {int(hours % 24)}h"
 
 
 class ListingsMonitor:
     """
-    Monitors exchanges for new and upcoming listings.
-    
-    Sources:
-    - Exchange APIs (for recently listed)
-    - Exchange announcement pages
-    - Aggregator APIs (CoinGecko, etc.)
-    - Manual entries from database
+    Monitors exchanges for new and upcoming listings with caching.
     """
-    
+
     def __init__(self):
         self._session: Optional[aiohttp.ClientSession] = None
-        self.new_listings_cache: Dict[str, List[NewListing]] = {}
-        self.upcoming_cache: List[UpcomingListing] = []
-        self.last_update: Optional[datetime] = None
-    
+        self._new_listings_cache: List[NewListing] = []
+        self._upcoming_cache: List[UpcomingListing] = []
+        self._cache_time: Optional[datetime] = None
+
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession()
+            timeout = aiohttp.ClientTimeout(total=15)
+            self._session = aiohttp.ClientSession(timeout=timeout)
         return self._session
-    
+
     async def close(self):
         if self._session and not self._session.closed:
             await self._session.close()
-    
-    async def _fetch_json(self, url: str, headers: dict = None) -> Optional[dict]:
-        """Fetch JSON from URL with error handling"""
+
+    async def _fetch_json(self, url: str) -> Optional[dict]:
         session = await self._get_session()
         try:
-            async with session.get(url, headers=headers, timeout=10) as resp:
+            async with session.get(url) as resp:
                 if resp.status == 200:
                     return await resp.json()
         except Exception as e:
-            logger.error(f"Error fetching {url}: {e}")
+            logger.error(f"Listings fetch error ({url[:80]}): {e}")
         return None
-    
+
+    def _cache_valid(self) -> bool:
+        if self._cache_time is None:
+            return False
+        return (datetime.utcnow() - self._cache_time).total_seconds() < CACHE_TTL_MINUTES * 60
+
     # === New Listings Detection ===
-    
-    async def get_binance_new_listings(self, max_days: int = 30) -> List[NewListing]:
-        """Get recently listed coins on Binance"""
-        listings = []
-        
-        # Get all symbols and their info
-        data = await self._fetch_json("https://api.binance.com/api/v3/exchangeInfo")
-        if not data or 'symbols' not in data:
-            return listings
-        
-        # Get 24h ticker for prices
-        tickers = await self._fetch_json("https://api.binance.com/api/v3/ticker/24hr")
-        ticker_map = {t['symbol']: t for t in tickers} if tickers else {}
-        
+
+    async def _check_symbol_age(self, exchange: str, symbol: str, base_url: str, max_days: int) -> Optional[NewListing]:
+        """Check if a symbol was listed within max_days by requesting limited klines."""
         now = datetime.utcnow()
-        
-        for s in data['symbols']:
-            if s['quoteAsset'] != 'USDT' or s['status'] != 'TRADING':
-                continue
-            
-            symbol = s['symbol']
-            
-            # Check if coin has limited history (new listing indicator)
-            # We'll check by looking at klines
-            klines = await self._fetch_json(
-                f"https://api.binance.com/api/v3/klines?symbol={symbol}&interval=1d&limit=60"
-            )
-            
-            if klines and len(klines) <= max_days:
-                first_candle_time = datetime.fromtimestamp(klines[0][0] / 1000)
-                days_since = (now - first_candle_time).days
-                
-                ticker = ticker_map.get(symbol, {})
-                current_price = float(ticker.get('lastPrice', 0))
-                first_price = float(klines[0][1]) if klines else None
-                
-                price_change = None
-                if first_price and current_price:
-                    price_change = ((current_price / first_price) - 1) * 100
-                
-                listings.append(NewListing(
-                    symbol=symbol,
-                    base_asset=s['baseAsset'],
-                    quote_asset=s['quoteAsset'],
-                    exchange='binance',
-                    listing_date=first_candle_time,
-                    days_since_listing=days_since,
-                    first_price=first_price,
-                    current_price=current_price,
-                    price_change_pct=price_change
-                ))
-            
-            await asyncio.sleep(0.1)  # Rate limiting
-        
-        return sorted(listings, key=lambda x: x.listing_date, reverse=True)
-    
-    async def get_mexc_new_listings(self, max_days: int = 30) -> List[NewListing]:
-        """Get recently listed coins on MEXC"""
-        listings = []
-        
-        data = await self._fetch_json("https://api.mexc.com/api/v3/exchangeInfo")
-        if not data or 'symbols' not in data:
-            return listings
-        
-        now = datetime.utcnow()
-        
-        for s in data['symbols']:
-            if s.get('quoteAsset') != 'USDT' or s.get('status') != 'ENABLED':
-                continue
-            
-            symbol = s['symbol']
-            
-            klines = await self._fetch_json(
-                f"https://api.mexc.com/api/v3/klines?symbol={symbol}&interval=1d&limit=60"
-            )
-            
-            if klines and len(klines) <= max_days:
-                first_candle_time = datetime.fromtimestamp(klines[0][0] / 1000)
-                days_since = (now - first_candle_time).days
-                
-                listings.append(NewListing(
-                    symbol=symbol,
-                    base_asset=s['baseAsset'],
-                    quote_asset=s['quoteAsset'],
-                    exchange='mexc',
-                    listing_date=first_candle_time,
-                    days_since_listing=days_since
-                ))
-            
-            await asyncio.sleep(0.1)
-        
-        return sorted(listings, key=lambda x: x.listing_date, reverse=True)
-    
-    async def get_bybit_new_listings(self, max_days: int = 30) -> List[NewListing]:
-        """Get recently listed coins on ByBit"""
-        listings = []
-        
-        data = await self._fetch_json(
-            "https://api.bybit.com/v5/market/instruments-info?category=spot"
+        start_time = int((now - timedelta(days=max_days + 5)).timestamp() * 1000)
+
+        if exchange == 'binance':
+            url = f"{base_url}/api/v3/klines?symbol={symbol}&interval=1d&startTime={start_time}&limit=60"
+        elif exchange == 'mexc':
+            url = f"{base_url}/api/v3/klines?symbol={symbol}&interval=1d&startTime={start_time}&limit=60"
+        elif exchange == 'bybit':
+            url = f"https://api.bybit.com/v5/market/kline?category=spot&symbol={symbol}&interval=D&start={start_time}&limit=60"
+        else:
+            return None
+
+        data = await self._fetch_json(url)
+        if not data:
+            return None
+
+        # Parse klines
+        if exchange == 'bybit':
+            klines = data.get('result', {}).get('list', [])
+            if not klines or len(klines) > max_days:
+                return None
+            # ByBit returns newest first
+            first_ts = int(klines[-1][0]) / 1000
+            first_price = float(klines[-1][1])
+            current_price = float(klines[0][4])
+        else:
+            klines = data if isinstance(data, list) else []
+            if not klines or len(klines) > max_days:
+                return None
+            first_ts = klines[0][0] / 1000
+            first_price = float(klines[0][1])
+            current_price = float(klines[-1][4])
+
+        listing_date = datetime.fromtimestamp(first_ts)
+        days_since = (now - listing_date).days
+        price_change = ((current_price / first_price) - 1) * 100 if first_price > 0 else None
+
+        base_asset = symbol.replace('USDT', '')
+        return NewListing(
+            symbol=symbol, base_asset=base_asset, quote_asset='USDT',
+            exchange=exchange, listing_date=listing_date,
+            days_since_listing=days_since, first_price=first_price,
+            current_price=current_price, price_change_pct=price_change,
         )
-        
-        if not data or 'result' not in data or 'list' not in data['result']:
-            return listings
-        
-        now = datetime.utcnow()
-        
-        for s in data['result']['list']:
-            if s.get('quoteCoin') != 'USDT' or s.get('status') != 'Trading':
-                continue
-            
-            symbol = s['symbol']
-            
-            klines = await self._fetch_json(
-                f"https://api.bybit.com/v5/market/kline?category=spot&symbol={symbol}&interval=D&limit=60"
+
+    async def _get_exchange_new_listings(self, exchange: str, max_days: int) -> List[NewListing]:
+        """Get new listings for a specific exchange using batch checking."""
+        listings = []
+
+        if exchange == 'binance':
+            base_url = "https://api.binance.com"
+            info = await self._fetch_json(f"{base_url}/api/v3/exchangeInfo")
+            if not info or 'symbols' not in info:
+                return listings
+            symbols = [
+                s['symbol'] for s in info['symbols']
+                if s.get('quoteAsset') == 'USDT' and s.get('status') == 'TRADING'
+            ]
+        elif exchange == 'mexc':
+            base_url = "https://api.mexc.com"
+            info = await self._fetch_json(f"{base_url}/api/v3/exchangeInfo")
+            if not info or 'symbols' not in info:
+                return listings
+            symbols = [
+                s['symbol'] for s in info['symbols']
+                if s.get('quoteAsset') == 'USDT' and s.get('status') in ('ENABLED', '1', 'TRADING')
+            ]
+        elif exchange == 'bybit':
+            info = await self._fetch_json(
+                "https://api.bybit.com/v5/market/instruments-info?category=spot"
             )
-            
-            if klines and 'result' in klines and 'list' in klines['result']:
-                kline_list = klines['result']['list']
-                if len(kline_list) <= max_days and len(kline_list) > 0:
-                    # ByBit returns newest first
-                    first_candle_time = datetime.fromtimestamp(int(kline_list[-1][0]) / 1000)
-                    days_since = (now - first_candle_time).days
-                    
-                    listings.append(NewListing(
-                        symbol=symbol,
-                        base_asset=s['baseCoin'],
-                        quote_asset=s['quoteCoin'],
-                        exchange='bybit',
-                        listing_date=first_candle_time,
-                        days_since_listing=days_since
-                    ))
-            
-            await asyncio.sleep(0.1)
-        
+            if not info or 'result' not in info:
+                return listings
+            symbols = [
+                s['symbol'] for s in info['result'].get('list', [])
+                if s.get('quoteCoin') == 'USDT' and s.get('status') == 'Trading'
+            ]
+            base_url = "https://api.bybit.com"
+        else:
+            return listings
+
+        logger.info(f"Checking {len(symbols)} {exchange} symbols for new listings...")
+
+        # Only check the last ~200 symbols (exchanges typically append new ones at the end)
+        # This dramatically reduces API calls
+        candidates = symbols[-200:] if len(symbols) > 200 else symbols
+
+        batch_size = 10
+        for i in range(0, len(candidates), batch_size):
+            batch = candidates[i:i + batch_size]
+            tasks = [self._check_symbol_age(exchange, sym, base_url, max_days) for sym in batch]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+
+            for result in results:
+                if isinstance(result, NewListing):
+                    listings.append(result)
+
+            await asyncio.sleep(0.3)
+
+        logger.info(f"Found {len(listings)} new listings on {exchange}")
         return sorted(listings, key=lambda x: x.listing_date, reverse=True)
-    
+
     async def get_all_new_listings(self, max_days: int = 30, exchanges: List[str] = None) -> List[NewListing]:
-        """Get new listings from all specified exchanges"""
+        """Get new listings from all exchanges, using cache if fresh."""
+        if self._cache_valid() and self._new_listings_cache:
+            return self._new_listings_cache
+
         if exchanges is None:
             exchanges = ['binance', 'mexc', 'bybit']
-        
+
+        tasks = [self._get_exchange_new_listings(ex, max_days) for ex in exchanges]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
         all_listings = []
-        
-        tasks = []
-        if 'binance' in exchanges:
-            tasks.append(('binance', self.get_binance_new_listings(max_days)))
-        if 'mexc' in exchanges:
-            tasks.append(('mexc', self.get_mexc_new_listings(max_days)))
-        if 'bybit' in exchanges:
-            tasks.append(('bybit', self.get_bybit_new_listings(max_days)))
-        
-        results = await asyncio.gather(*[t[1] for t in tasks], return_exceptions=True)
-        
-        for (exchange, _), result in zip(tasks, results):
+        for ex, result in zip(exchanges, results):
             if isinstance(result, list):
                 all_listings.extend(result)
-                logger.info(f"Found {len(result)} new listings on {exchange}")
             else:
-                logger.error(f"Error getting listings from {exchange}: {result}")
-        
-        # Sort by listing date, newest first
+                logger.error(f"Listings error for {ex}: {result}")
+
         all_listings.sort(key=lambda x: x.listing_date, reverse=True)
-        
+        self._new_listings_cache = all_listings
+        self._cache_time = datetime.utcnow()
         return all_listings
-    
+
     # === Upcoming Listings ===
-    
+
     async def get_binance_announcements(self) -> List[UpcomingListing]:
-        """
-        Fetch upcoming listings from Binance announcements.
-        Note: This requires parsing their announcement page or API.
-        """
+        """Fetch upcoming listings from Binance announcements."""
         upcoming = []
-        
-        # Binance announcement API (unofficial, may change)
         data = await self._fetch_json(
             "https://www.binance.com/bapi/composite/v1/public/cms/article/list/query"
             "?type=1&pageNo=1&pageSize=20&catalogId=48"
         )
-        
-        if not data or 'data' not in data or 'catalogs' not in data['data']:
+
+        if not data or 'data' not in data:
             return upcoming
-        
-        now = datetime.utcnow()
-        
+
+        import re
         for article in data['data'].get('articles', []):
             title = article.get('title', '')
-            
-            # Look for "Will List" announcements
-            if 'Will List' in title or 'will list' in title.lower():
-                # Try to extract coin symbol from title
-                # Common format: "Binance Will List CoinName (SYMBOL)"
+            if 'will list' in title.lower():
                 match = re.search(r'\(([A-Z0-9]+)\)', title)
                 if match:
                     symbol = match.group(1)
-                    
-                    # Try to find listing date/time in article
                     release_date = datetime.fromtimestamp(article.get('releaseDate', 0) / 1000)
-                    
-                    # Estimate listing time (usually 1-3 days after announcement)
-                    # This is a rough estimate - real implementation would parse the article
                     estimated_listing = release_date + timedelta(days=2)
-                    
-                    hours, countdown_text = UpcomingListing.calculate_countdown(estimated_listing)
-                    
-                    if hours > 0:  # Only include if not yet listed
+                    hours, text = UpcomingListing.calculate_countdown(estimated_listing)
+                    if hours > 0:
                         upcoming.append(UpcomingListing(
-                            symbol=symbol,
-                            base_asset=symbol,
-                            exchange='binance',
+                            symbol=symbol, base_asset=symbol, exchange='binance',
                             listing_date=estimated_listing,
                             announcement_url=f"https://www.binance.com/en/support/announcement/{article.get('code', '')}",
                             trading_pairs=[f"{symbol}USDT"],
-                            countdown_hours=hours,
-                            countdown_text=countdown_text,
-                            source='official'
+                            countdown_hours=hours, countdown_text=text, source='official',
                         ))
-        
         return upcoming
-    
-    async def get_upcoming_from_aggregator(self) -> List[UpcomingListing]:
-        """
-        Fetch upcoming listings from aggregator services.
-        Uses CoinMarketCal API or similar services.
-        """
-        upcoming = []
-        
-        # CoinGecko new coins (as a proxy for recent/upcoming listings)
-        data = await self._fetch_json(
-            "https://api.coingecko.com/api/v3/coins/list?include_platform=false"
-        )
-        
-        # Note: CoinGecko doesn't provide listing dates directly
-        # This is a placeholder for a real aggregator API
-        
-        return upcoming
-    
+
     async def get_all_upcoming_listings(self, exchanges: List[str] = None) -> List[UpcomingListing]:
-        """Get all upcoming listings across exchanges"""
+        """Get upcoming listings across exchanges."""
         all_upcoming = []
-        
         try:
-            binance_upcoming = await self.get_binance_announcements()
-            all_upcoming.extend(binance_upcoming)
+            all_upcoming.extend(await self.get_binance_announcements())
         except Exception as e:
-            logger.error(f"Error fetching Binance announcements: {e}")
-        
-        try:
-            aggregator_upcoming = await self.get_upcoming_from_aggregator()
-            all_upcoming.extend(aggregator_upcoming)
-        except Exception as e:
-            logger.error(f"Error fetching aggregator listings: {e}")
-        
-        # Sort by listing date, soonest first
+            logger.error(f"Binance announcements error: {e}")
+
         all_upcoming.sort(key=lambda x: x.listing_date)
-        
-        # Update countdown values
         for listing in all_upcoming:
             listing.countdown_hours, listing.countdown_text = \
                 UpcomingListing.calculate_countdown(listing.listing_date)
-        
         return all_upcoming
-    
+
     async def refresh_all(self, exchanges: List[str] = None) -> dict:
-        """Refresh all listings data"""
+        self._cache_time = None  # Force refresh
         new_listings = await self.get_all_new_listings(exchanges=exchanges)
         upcoming = await self.get_all_upcoming_listings(exchanges=exchanges)
-        
-        self.new_listings_cache = {}
-        for listing in new_listings:
-            if listing.exchange not in self.new_listings_cache:
-                self.new_listings_cache[listing.exchange] = []
-            self.new_listings_cache[listing.exchange].append(listing)
-        
-        self.upcoming_cache = upcoming
-        self.last_update = datetime.utcnow()
-        
+        self._upcoming_cache = upcoming
         return {
             'new_listings': len(new_listings),
             'upcoming': len(upcoming),
-            'last_update': self.last_update.isoformat()
+            'last_update': datetime.utcnow().isoformat(),
         }

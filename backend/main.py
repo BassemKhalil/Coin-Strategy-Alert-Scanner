@@ -164,6 +164,10 @@ async def on_position_update(position: Position):
     await manager.broadcast({"type": "position_update", "data": position.to_dict()})
 
 
+async def on_scanner_log(message: str):
+    await manager.broadcast({"type": "scanner_log", "data": {"message": message, "timestamp": datetime.now().isoformat()}})
+
+
 # === REST API Endpoints ===
 
 @app.get("/")
@@ -225,9 +229,13 @@ async def start_scanner(config: ScannerConfigRequest):
     def position_callback(p):
         asyncio.create_task(on_position_update(p))
 
+    def log_callback(msg):
+        asyncio.create_task(on_scanner_log(msg))
+
     scanner.on_signal = signal_callback
     scanner.on_trade = trade_callback
     scanner.on_position_update = position_callback
+    scanner.on_log = log_callback
 
     scanner_task = asyncio.create_task(scanner.run())
 
@@ -257,6 +265,30 @@ async def get_signals(limit: int = 100, signal_type: str = None, category: str =
 async def get_virgin_signals(limit: int = 100):
     signals = db.get_signals(limit, signal_type='LONG_ENTRY', category='VIRGIN')
     return {"signals": [s.to_dict() for s in signals]}
+
+
+@app.delete("/api/signals")
+async def clear_all_signals():
+    """Delete all signals from the database."""
+    count = db.clear_all_signals()
+    return {"status": "cleared", "deleted_count": count}
+
+
+@app.delete("/api/signals/{signal_id}")
+async def delete_signal(signal_id: int):
+    """Delete a specific signal by ID."""
+    db.delete_signal(signal_id)
+    return {"status": "deleted", "id": signal_id}
+
+
+@app.post("/api/signals/delete-batch")
+async def delete_signals_batch(request: dict):
+    """Delete multiple signals by IDs."""
+    ids = request.get("ids", [])
+    if not ids:
+        raise InvalidParameterError("No signal IDs provided.")
+    db.delete_signals(ids)
+    return {"status": "deleted", "deleted_count": len(ids)}
 
 
 @app.post("/api/signals/check")

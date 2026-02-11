@@ -322,14 +322,18 @@ class MEXCClient(BaseExchangeClient):
             return symbols
         
         for s in data['symbols']:
-            if s.get('quoteAsset') == quote_asset and s.get('status') == 'ENABLED':
+            quote_match = s.get('quoteAsset') == quote_asset
+            # MEXC v3 uses status "1" for active, may also use "ENABLED"
+            status_ok = s.get('status') in ('ENABLED', '1', 'TRADING')
+            spot_ok = s.get('isSpotTradingAllowed', True)
+            if quote_match and status_ok and spot_ok:
                 symbols[s['symbol']] = CoinInfo(
                     symbol=s['symbol'],
                     base_asset=s['baseAsset'],
                     quote_asset=s['quoteAsset'],
                     status=s['status']
                 )
-        
+
         return symbols
     
     async def get_ohlcv(self, symbol: str, interval: str = "1d", limit: int = 500) -> pd.DataFrame:
@@ -630,12 +634,33 @@ class CoinbaseClient(BaseExchangeClient):
     async def get_symbols(self, quote_asset: str = "USDT") -> Dict[str, CoinInfo]:
         # Coinbase uses USD primarily, map USDT requests to USD
         quote = "USD" if quote_asset == "USDT" else quote_asset
-        data = await self._request('GET', '/api/v3/brokerage/products')
         symbols = {}
-        
+
+        # Try public Exchange API first (no auth required)
+        session = await self._get_session()
+        try:
+            async with session.get("https://api.exchange.coinbase.com/products") as resp:
+                if resp.status == 200:
+                    products = await resp.json()
+                    for s in products:
+                        if s.get('quote_currency') == quote and s.get('status') == 'online':
+                            symbol = s['id'].replace('-', '')
+                            symbols[symbol] = CoinInfo(
+                                symbol=symbol,
+                                base_asset=s['base_currency'],
+                                quote_asset=s['quote_currency'],
+                                status=s['status']
+                            )
+                    return symbols
+        except Exception:
+            pass
+
+        # Fallback: try authenticated brokerage API
+        data = await self._request('GET', '/api/v3/brokerage/products')
+
         if not data or 'products' not in data:
             return symbols
-        
+
         for s in data['products']:
             if s.get('quote_currency_id') == quote and s.get('status') == 'online':
                 symbol = s['product_id'].replace('-', '')
@@ -645,7 +670,7 @@ class CoinbaseClient(BaseExchangeClient):
                     quote_asset=s['quote_currency_id'],
                     status=s['status']
                 )
-        
+
         return symbols
     
     async def get_ohlcv(self, symbol: str, interval: str = "1d", limit: int = 500) -> pd.DataFrame:

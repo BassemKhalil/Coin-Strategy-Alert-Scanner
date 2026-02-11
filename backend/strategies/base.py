@@ -146,26 +146,46 @@ class BaseStrategy(ABC):
         pass
 
     def get_signal(self, df: pd.DataFrame, symbol: str, timeframe: str) -> SignalResult:
-        """Get current signal for a symbol."""
+        """
+        Get current signal for a symbol.
+
+        Uses the second-to-last row (last completed candle) for signal detection
+        to avoid false triggers from still-forming candles. The last row is only
+        used for current indicator values display.
+        """
         result = self.calculate(df)
-        last = result.iloc[-1]
 
-        indicators = self._extract_indicators(last)
-        position_status = self._get_position_status(last)
+        if len(result) < 2:
+            return SignalResult(
+                symbol=symbol, timeframe=timeframe, strategy=self.name,
+                signal=SignalType.NONE, close=float(result.iloc[-1]['close']),
+                timestamp=str(result.index[-1]),
+            )
 
-        long_entries = result[result['signal'] == SignalType.LONG_ENTRY.value]
+        # Use the COMPLETED candle (second-to-last) for signal detection
+        completed = result.iloc[-2]
+        # Use the current candle for indicator display
+        current = result.iloc[-1]
+
+        indicators = self._extract_indicators(current)
+        position_status = self._get_position_status(current)
+
+        # Count triggers only from completed candles (exclude the forming candle)
+        completed_data = result.iloc[:-1]
+        long_entries = completed_data[completed_data['signal'] == SignalType.LONG_ENTRY.value]
         total_triggers = len(long_entries)
-        is_first = (int(last['signal']) == SignalType.LONG_ENTRY.value) and total_triggers == 1
+        signal_value = int(completed['signal'])
+        is_first = (signal_value == SignalType.LONG_ENTRY.value) and total_triggers == 1
 
         return SignalResult(
             symbol=symbol,
             timeframe=timeframe,
             strategy=self.name,
-            signal=SignalType(int(last['signal'])),
-            close=float(last['close']),
+            signal=SignalType(signal_value),
+            close=float(current['close']),
             indicator_values=indicators,
             position_status=position_status,
-            timestamp=str(result.index[-1]),
+            timestamp=str(completed_data.index[-1]),
             is_first_trigger=is_first,
             total_historical_triggers=total_triggers,
             # Backward compat

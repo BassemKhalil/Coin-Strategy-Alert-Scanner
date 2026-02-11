@@ -63,8 +63,18 @@ class ScannerService:
         self.on_signal: Optional[Callable[[Signal], None]] = None
         self.on_trade: Optional[Callable[[Trade], None]] = None
         self.on_position_update: Optional[Callable[[Position], None]] = None
+        self.on_log: Optional[Callable[[str], None]] = None
 
         self.triggered_symbols: Dict[str, Set[str]] = {}
+
+    def _emit_log(self, message: str):
+        """Emit a log message to both logger and callback."""
+        logger.info(message)
+        if self.on_log:
+            try:
+                self.on_log(message)
+            except Exception:
+                pass
 
     async def initialize(self):
         """Initialize exchange clients based on settings"""
@@ -86,7 +96,7 @@ class ScannerService:
 
             try:
                 self.symbols_cache[exchange_name] = await client.get_symbols(self.config.quote_asset)
-                logger.info(f"Loaded {len(self.symbols_cache[exchange_name])} symbols from {exchange_name}")
+                self._emit_log(f"Loaded {len(self.symbols_cache[exchange_name])} symbols from {exchange_name}")
             except Exception as e:
                 logger.error(f"Failed to load symbols from {exchange_name}: {e}")
                 self.symbols_cache[exchange_name] = {}
@@ -117,7 +127,7 @@ class ScannerService:
             symbols = self.symbols_cache.get(exchange, {})
 
             for timeframe in self.config.timeframes:
-                logger.info(
+                self._emit_log(
                     f"Scanning {len(symbols)} symbols on {exchange} ({timeframe}) "
                     f"with strategy '{self.config.strategy_name}'"
                 )
@@ -127,6 +137,10 @@ class ScannerService:
 
                 for i in range(0, len(symbol_list), batch_size):
                     batch = symbol_list[i:i + batch_size]
+                    progress = min(i + batch_size, len(symbol_list))
+                    self._emit_log(
+                        f"[{exchange}/{timeframe}] Scanning batch {progress}/{len(symbol_list)}"
+                    )
                     tasks = [self.scan_symbol(exchange, symbol, timeframe) for symbol in batch]
                     results = await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -165,7 +179,7 @@ class ScannerService:
 
         signal.id = self.db.add_signal(signal)
 
-        logger.info(
+        self._emit_log(
             f"New {signal_category} signal ({self.config.strategy_name}): "
             f"{result.symbol} on {exchange} ({result.timeframe})"
         )
@@ -278,15 +292,15 @@ class ScannerService:
 
     async def run(self):
         self.running = True
-        logger.info(f"Scanner starting with strategy '{self.config.strategy_name}'...")
+        self._emit_log(f"Scanner starting with strategy '{self.config.strategy_name}'...")
 
         await self.initialize()
 
         while self.running:
             try:
-                logger.info(f"Starting scan at {datetime.now()}")
+                self._emit_log(f"Starting scan cycle at {datetime.now().strftime('%H:%M:%S')}")
                 signals = await self.scan_all()
-                logger.info(f"Found {len(signals)} active signals")
+                self._emit_log(f"Scan complete. Found {len(signals)} active signals")
 
                 for result in signals:
                     for exchange in self.config.exchanges:
@@ -296,7 +310,7 @@ class ScannerService:
 
                 await self.update_positions()
 
-                logger.info(f"Next scan in {self.config.scan_interval_seconds}s")
+                self._emit_log(f"Waiting {self.config.scan_interval_seconds}s until next scan...")
                 await asyncio.sleep(self.config.scan_interval_seconds)
 
             except asyncio.CancelledError:

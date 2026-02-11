@@ -4,15 +4,19 @@ import { SignalRow } from '../components/SignalRow';
 import { PositionRow } from '../components/PositionRow';
 import { ScannerControls } from '../components/ScannerControls';
 import { SymbolChecker } from '../components/SymbolChecker';
+import { useSortable } from '../hooks/useSortable';
 
 export function Dashboard({
   pnl, signals, virginSignals, positions,
   signalTab, setSignalTab,
   scannerRunning, scannerConfig, setScannerConfig,
   onStartScanner, onStopScanner,
-  strategies,
+  strategies, scannerLogs,
+  onClearSignals, onDeleteSignal,
 }) {
   const displayedSignals = signalTab === 'virgin' ? virginSignals : signals;
+  const { sortedData: sortedSignals, getSortProps: getSignalSortProps } = useSortable(displayedSignals);
+  const { sortedData: sortedPositions, getSortProps: getPosSortProps } = useSortable(positions);
 
   return (
     <div className="dashboard">
@@ -37,6 +41,7 @@ export function Dashboard({
           onStart={onStartScanner}
           onStop={onStopScanner}
           strategies={strategies}
+          logs={scannerLogs}
         />
       </Card>
 
@@ -45,24 +50,40 @@ export function Dashboard({
           title="Recent Signals"
           className="signals-card"
           actions={
-            <Tabs
-              tabs={[
-                { id: 'all', label: 'All', count: signals.length },
-                { id: 'virgin', label: 'Virgin', count: virginSignals.length },
-              ]}
-              activeTab={signalTab}
-              onChange={setSignalTab}
-            />
+            <div className="card-actions-group">
+              <Tabs
+                tabs={[
+                  { id: 'all', label: 'All', count: signals.length },
+                  { id: 'virgin', label: 'Virgin', count: virginSignals.length },
+                ]}
+                activeTab={signalTab}
+                onChange={setSignalTab}
+              />
+              {signals.length > 0 && (
+                <button className="btn btn-sm btn-danger" onClick={onClearSignals} title="Clear all signals">
+                  Clear All
+                </button>
+              )}
+            </div>
           }
         >
           <div className="table-container">
             <table>
               <thead>
-                <tr><th>Symbol</th><th>Exchange</th><th>TF</th><th>Signal</th><th>Price</th><th>Strategy</th><th>Time</th><th>Status</th></tr>
+                <tr>
+                  <th {...getSignalSortProps('symbol')}>Symbol</th>
+                  <th {...getSignalSortProps('exchange')}>Exchange</th>
+                  <th {...getSignalSortProps('timeframe')}>TF</th>
+                  <th {...getSignalSortProps('signal_type')}>Signal</th>
+                  <th {...getSignalSortProps('price')}>Price</th>
+                  <th {...getSignalSortProps('strategy_name')}>Strategy</th>
+                  <th {...getSignalSortProps('timestamp')}>Time</th>
+                  <th {...getSignalSortProps('executed')}>Status</th>
+                </tr>
               </thead>
               <tbody>
-                {displayedSignals.slice(0, 10).map((s, i) => (
-                  <SignalRow key={s.id || i} signal={s} />
+                {(sortedSignals || []).slice(0, 10).map((s, i) => (
+                  <SignalRow key={s.id || i} signal={s} onDelete={onDeleteSignal} />
                 ))}
                 {displayedSignals.length === 0 && (
                   <tr><td colSpan="8" className="empty">No signals yet</td></tr>
@@ -76,10 +97,18 @@ export function Dashboard({
           <div className="table-container">
             <table>
               <thead>
-                <tr><th>Symbol</th><th>Exchange</th><th>TF</th><th>Qty</th><th>Entry</th><th>Current</th><th>PnL</th></tr>
+                <tr>
+                  <th {...getPosSortProps('symbol')}>Symbol</th>
+                  <th {...getPosSortProps('exchange')}>Exchange</th>
+                  <th {...getPosSortProps('timeframe')}>TF</th>
+                  <th {...getPosSortProps('quantity')}>Qty</th>
+                  <th {...getPosSortProps('entry_price')}>Entry</th>
+                  <th {...getPosSortProps('current_price')}>Current</th>
+                  <th {...getPosSortProps('unrealized_pnl')}>PnL</th>
+                </tr>
               </thead>
               <tbody>
-                {positions.map((p, i) => (
+                {(sortedPositions || []).map((p, i) => (
                   <PositionRow key={p.id || i} position={p} />
                 ))}
                 {positions.length === 0 && (

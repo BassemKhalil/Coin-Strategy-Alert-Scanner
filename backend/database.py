@@ -427,6 +427,20 @@ class Database:
         with self._get_conn() as conn:
             conn.execute("UPDATE signals SET executed = 1 WHERE id = ?", (signal_id,))
 
+    def delete_signal(self, signal_id: int):
+        with self._get_conn() as conn:
+            conn.execute("DELETE FROM signals WHERE id = ?", (signal_id,))
+
+    def delete_signals(self, signal_ids: List[int]):
+        with self._get_conn() as conn:
+            placeholders = ','.join('?' * len(signal_ids))
+            conn.execute(f"DELETE FROM signals WHERE id IN ({placeholders})", signal_ids)
+
+    def clear_all_signals(self) -> int:
+        with self._get_conn() as conn:
+            cursor = conn.execute("DELETE FROM signals")
+            return cursor.rowcount
+
     def has_signal_for_candle(self, symbol: str, timeframe: str, candle_time: datetime) -> bool:
         with self._get_conn() as conn:
             row = conn.execute("""

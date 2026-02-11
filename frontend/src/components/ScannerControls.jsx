@@ -1,9 +1,16 @@
-import React from 'react';
+import React, { useRef, useEffect } from 'react';
 import { EXCHANGES, TIMEFRAMES } from '../config';
 
-export function ScannerControls({ config, setConfig, running, onStart, onStop, strategies }) {
+export function ScannerControls({ config, setConfig, running, onStart, onStop, strategies, logs }) {
   const currentStrategy = strategies.find(s => s.name === config.strategy_name);
   const strategyParams = currentStrategy?.parameters || [];
+  const logRef = useRef(null);
+
+  useEffect(() => {
+    if (logRef.current) {
+      logRef.current.scrollTop = logRef.current.scrollHeight;
+    }
+  }, [logs]);
 
   return (
     <div className="scanner-controls">
@@ -117,6 +124,19 @@ export function ScannerControls({ config, setConfig, running, onStart, onStop, s
           <button className="btn btn-danger" onClick={onStop}>{'\u25A0'} Stop Scanner</button>
         )}
       </div>
+
+      {logs && logs.length > 0 && (
+        <div className="scanner-log" ref={logRef}>
+          {logs.map((log, i) => (
+            <div key={i} className="scanner-log-line">
+              <span className="log-time">
+                {log.timestamp ? new Date(log.timestamp).toLocaleTimeString() : ''}
+              </span>
+              <span className="log-msg">{log.message}</span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
