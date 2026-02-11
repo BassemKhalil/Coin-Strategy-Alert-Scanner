@@ -1,6 +1,6 @@
 """
 Database Models and Operations
-SQLite-based storage for trades, positions, and settings
+SQLite-based storage for trades, positions, signals, and settings.
 """
 
 import sqlite3
@@ -11,8 +11,9 @@ from dataclasses import dataclass, asdict
 from contextlib import contextmanager
 from pathlib import Path
 
+from encryption import encrypt_value, decrypt_value, migrate_plaintext_key
 
-DB_PATH = Path(__file__).parent / "gaussian_trader.db"
+DB_PATH = Path(__file__).parent / "portfolio_tools.db"
 
 
 @dataclass
@@ -29,7 +30,7 @@ class Trade:
     signal_type: str  # 'ENTRY', 'EXIT', 'MANUAL'
     timestamp: datetime
     notes: str = ""
-    
+
     def to_dict(self) -> dict:
         d = asdict(self)
         d['timestamp'] = self.timestamp.isoformat()
@@ -48,18 +49,18 @@ class Position:
     current_price: float = 0.0
     unrealized_pnl: float = 0.0
     unrealized_pnl_pct: float = 0.0
-    status: str = "OPEN"  # OPEN, CLOSED
+    status: str = "OPEN"
     exit_price: float = 0.0
     exit_time: Optional[datetime] = None
     realized_pnl: float = 0.0
     realized_pnl_pct: float = 0.0
-    
+
     def to_dict(self) -> dict:
         d = asdict(self)
         d['entry_time'] = self.entry_time.isoformat()
         d['exit_time'] = self.exit_time.isoformat() if self.exit_time else None
         return d
-    
+
     def update_unrealized(self, current_price: float):
         self.current_price = current_price
         self.unrealized_pnl = (current_price - self.entry_price) * self.quantity
@@ -80,11 +81,20 @@ class Signal:
     is_first_trigger: bool
     timestamp: datetime
     executed: bool = False
-    signal_category: str = "ALL"  # 'VIRGIN' for first triggers, 'ALL' for any buy signal
-    
+    signal_category: str = "ALL"
+    strategy_name: str = "gaussian_channel"
+    indicator_data: str = ""
+
     def to_dict(self) -> dict:
         d = asdict(self)
         d['timestamp'] = self.timestamp.isoformat()
+        if self.indicator_data:
+            try:
+                d['indicator_values'] = json.loads(self.indicator_data)
+            except (json.JSONDecodeError, TypeError):
+                d['indicator_values'] = {}
+        else:
+            d['indicator_values'] = {}
         return d
 
 
@@ -103,12 +113,11 @@ class UpcomingListing:
     created_at: datetime
     countdown_hours: float = 0
     countdown_text: str = ""
-    
+
     def to_dict(self) -> dict:
         d = asdict(self)
         d['listing_date'] = self.listing_date.isoformat()
         d['created_at'] = self.created_at.isoformat()
-        # Calculate countdown
         now = datetime.utcnow()
         delta = self.listing_date - now
         if delta.total_seconds() > 0:
@@ -137,21 +146,21 @@ class ExchangeSettings:
     enabled: bool
     position_size_usdt: float
     auto_trade: bool
-    
+
     def to_dict(self) -> dict:
         d = asdict(self)
-        # Mask the secret
-        d['api_secret'] = '***' + d['api_secret'][-4:] if d['api_secret'] else ''
+        d['api_key'] = ('***' + d['api_key'][-4:]) if d['api_key'] and len(d['api_key']) > 4 else '***'
+        d['api_secret'] = '***' + d['api_secret'][-4:] if d['api_secret'] and len(d['api_secret']) > 4 else '***'
         return d
 
 
 class Database:
-    """Database manager for the trading app"""
-    
+    """Database manager for Portfolio Tools."""
+
     def __init__(self, db_path: str = None):
         self.db_path = db_path or str(DB_PATH)
         self._init_db()
-    
+
     @contextmanager
     def _get_conn(self):
         conn = sqlite3.connect(self.db_path)
@@ -161,7 +170,7 @@ class Database:
             conn.commit()
         finally:
             conn.close()
-    
+
     def _init_db(self):
         with self._get_conn() as conn:
             conn.executescript("""
@@ -179,7 +188,7 @@ class Database:
                     timestamp TEXT NOT NULL,
                     notes TEXT
                 );
-                
+
                 CREATE TABLE IF NOT EXISTS positions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     symbol TEXT NOT NULL,
@@ -197,7 +206,7 @@ class Database:
                     realized_pnl REAL DEFAULT 0,
                     realized_pnl_pct REAL DEFAULT 0
                 );
-                
+
                 CREATE TABLE IF NOT EXISTS signals (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     symbol TEXT NOT NULL,
@@ -211,9 +220,11 @@ class Database:
                     filter_value REAL NOT NULL,
                     is_first_trigger INTEGER DEFAULT 0,
                     timestamp TEXT NOT NULL,
-                    executed INTEGER DEFAULT 0
+                    executed INTEGER DEFAULT 0,
+                    strategy_name TEXT DEFAULT 'gaussian_channel',
+                    indicator_data TEXT DEFAULT ''
                 );
-                
+
                 CREATE TABLE IF NOT EXISTS exchange_settings (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     exchange TEXT UNIQUE NOT NULL,
@@ -224,7 +235,7 @@ class Database:
                     position_size_usdt REAL DEFAULT 100,
                     auto_trade INTEGER DEFAULT 0
                 );
-                
+
                 CREATE TABLE IF NOT EXISTS upcoming_listings (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     symbol TEXT NOT NULL,
@@ -239,35 +250,47 @@ class Database:
                     created_at TEXT NOT NULL,
                     UNIQUE(symbol, exchange, listing_date)
                 );
-                
+
                 CREATE TABLE IF NOT EXISTS app_settings (
                     key TEXT PRIMARY KEY,
                     value TEXT
                 );
-                
+
                 CREATE INDEX IF NOT EXISTS idx_trades_symbol ON trades(symbol);
                 CREATE INDEX IF NOT EXISTS idx_positions_symbol ON positions(symbol);
                 CREATE INDEX IF NOT EXISTS idx_positions_status ON positions(status);
                 CREATE INDEX IF NOT EXISTS idx_signals_symbol ON signals(symbol);
                 CREATE INDEX IF NOT EXISTS idx_signals_timestamp ON signals(timestamp);
                 CREATE INDEX IF NOT EXISTS idx_signals_category ON signals(signal_category);
+                CREATE INDEX IF NOT EXISTS idx_signals_strategy ON signals(strategy_name);
                 CREATE INDEX IF NOT EXISTS idx_upcoming_exchange ON upcoming_listings(exchange);
                 CREATE INDEX IF NOT EXISTS idx_upcoming_date ON upcoming_listings(listing_date);
             """)
-    
+
+            # Migrate: add new columns to existing DBs
+            self._safe_add_column(conn, "signals", "strategy_name", "TEXT DEFAULT 'gaussian_channel'")
+            self._safe_add_column(conn, "signals", "indicator_data", "TEXT DEFAULT ''")
+
+    @staticmethod
+    def _safe_add_column(conn, table: str, column: str, definition: str):
+        try:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+        except sqlite3.OperationalError:
+            pass  # Column already exists
+
     # === Trade Operations ===
-    
+
     def add_trade(self, trade: Trade) -> int:
         with self._get_conn() as conn:
             cursor = conn.execute("""
-                INSERT INTO trades (symbol, exchange, side, quantity, price, quote_amount, 
+                INSERT INTO trades (symbol, exchange, side, quantity, price, quote_amount,
                                    order_id, timeframe, signal_type, timestamp, notes)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (trade.symbol, trade.exchange, trade.side, trade.quantity, trade.price,
                   trade.quote_amount, trade.order_id, trade.timeframe, trade.signal_type,
                   trade.timestamp.isoformat(), trade.notes))
             return cursor.lastrowid
-    
+
     def get_trades(self, symbol: str = None, limit: int = 100) -> List[Trade]:
         with self._get_conn() as conn:
             if symbol:
@@ -280,7 +303,6 @@ class Database:
                     "SELECT * FROM trades ORDER BY timestamp DESC LIMIT ?",
                     (limit,)
                 ).fetchall()
-            
             return [Trade(
                 id=r['id'], symbol=r['symbol'], exchange=r['exchange'],
                 side=r['side'], quantity=r['quantity'], price=r['price'],
@@ -289,36 +311,34 @@ class Database:
                 timestamp=datetime.fromisoformat(r['timestamp']),
                 notes=r['notes'] or ""
             ) for r in rows]
-    
+
     # === Position Operations ===
-    
+
     def add_position(self, position: Position) -> int:
         with self._get_conn() as conn:
             cursor = conn.execute("""
-                INSERT INTO positions (symbol, exchange, timeframe, quantity, entry_price, 
+                INSERT INTO positions (symbol, exchange, timeframe, quantity, entry_price,
                                       entry_time, status)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
             """, (position.symbol, position.exchange, position.timeframe, position.quantity,
                   position.entry_price, position.entry_time.isoformat(), position.status))
             return cursor.lastrowid
-    
+
     def get_open_positions(self) -> List[Position]:
         with self._get_conn() as conn:
             rows = conn.execute(
                 "SELECT * FROM positions WHERE status = 'OPEN' ORDER BY entry_time DESC"
             ).fetchall()
-            
             return [self._row_to_position(r) for r in rows]
-    
+
     def get_all_positions(self, limit: int = 100) -> List[Position]:
         with self._get_conn() as conn:
             rows = conn.execute(
                 "SELECT * FROM positions ORDER BY entry_time DESC LIMIT ?",
                 (limit,)
             ).fetchall()
-            
             return [self._row_to_position(r) for r in rows]
-    
+
     def _row_to_position(self, r) -> Position:
         return Position(
             id=r['id'], symbol=r['symbol'], exchange=r['exchange'],
@@ -331,67 +351,66 @@ class Database:
             exit_time=datetime.fromisoformat(r['exit_time']) if r['exit_time'] else None,
             realized_pnl=r['realized_pnl'], realized_pnl_pct=r['realized_pnl_pct']
         )
-    
-    def update_position_price(self, position_id: int, current_price: float, 
+
+    def update_position_price(self, position_id: int, current_price: float,
                               unrealized_pnl: float, unrealized_pnl_pct: float):
         with self._get_conn() as conn:
             conn.execute("""
                 UPDATE positions SET current_price = ?, unrealized_pnl = ?, unrealized_pnl_pct = ?
                 WHERE id = ?
             """, (current_price, unrealized_pnl, unrealized_pnl_pct, position_id))
-    
+
     def close_position(self, position_id: int, exit_price: float, exit_time: datetime,
                        realized_pnl: float, realized_pnl_pct: float):
         with self._get_conn() as conn:
             conn.execute("""
                 UPDATE positions SET status = 'CLOSED', exit_price = ?, exit_time = ?,
-                realized_pnl = ?, realized_pnl_pct = ?, current_price = ?, 
+                realized_pnl = ?, realized_pnl_pct = ?, current_price = ?,
                 unrealized_pnl = 0, unrealized_pnl_pct = 0
                 WHERE id = ?
             """, (exit_price, exit_time.isoformat(), realized_pnl, realized_pnl_pct,
                   exit_price, position_id))
-    
+
     def get_position_by_symbol(self, symbol: str, exchange: str, timeframe: str) -> Optional[Position]:
         with self._get_conn() as conn:
             row = conn.execute("""
-                SELECT * FROM positions 
+                SELECT * FROM positions
                 WHERE symbol = ? AND exchange = ? AND timeframe = ? AND status = 'OPEN'
             """, (symbol, exchange, timeframe)).fetchone()
-            
             return self._row_to_position(row) if row else None
-    
+
     # === Signal Operations ===
-    
+
     def add_signal(self, signal: Signal) -> int:
         with self._get_conn() as conn:
             cursor = conn.execute("""
                 INSERT INTO signals (symbol, exchange, timeframe, signal_type, signal_category,
-                                    price, hband, lband, filter_value, is_first_trigger, timestamp, executed)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    price, hband, lband, filter_value, is_first_trigger, timestamp,
+                                    executed, strategy_name, indicator_data)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (signal.symbol, signal.exchange, signal.timeframe, signal.signal_type,
                   signal.signal_category, signal.price, signal.hband, signal.lband, signal.filter_value,
                   1 if signal.is_first_trigger else 0, signal.timestamp.isoformat(),
-                  1 if signal.executed else 0))
+                  1 if signal.executed else 0, signal.strategy_name, signal.indicator_data))
             return cursor.lastrowid
-    
+
     def get_signals(self, limit: int = 100, signal_type: str = None, category: str = None) -> List[Signal]:
         with self._get_conn() as conn:
             query = "SELECT * FROM signals WHERE 1=1"
             params = []
-            
+
             if signal_type:
                 query += " AND signal_type = ?"
                 params.append(signal_type)
-            
             if category:
                 query += " AND signal_category = ?"
                 params.append(category)
-            
+
             query += " ORDER BY timestamp DESC LIMIT ?"
             params.append(limit)
-            
+
             rows = conn.execute(query, params).fetchall()
-            
+
             return [Signal(
                 id=r['id'], symbol=r['symbol'], exchange=r['exchange'],
                 timeframe=r['timeframe'], signal_type=r['signal_type'],
@@ -399,82 +418,82 @@ class Database:
                 price=r['price'], hband=r['hband'], lband=r['lband'],
                 filter_value=r['filter_value'], is_first_trigger=bool(r['is_first_trigger']),
                 timestamp=datetime.fromisoformat(r['timestamp']),
-                executed=bool(r['executed'])
+                executed=bool(r['executed']),
+                strategy_name=r['strategy_name'] if 'strategy_name' in r.keys() else 'gaussian_channel',
+                indicator_data=r['indicator_data'] if 'indicator_data' in r.keys() else '',
             ) for r in rows]
-    
+
     def mark_signal_executed(self, signal_id: int):
         with self._get_conn() as conn:
             conn.execute("UPDATE signals SET executed = 1 WHERE id = ?", (signal_id,))
-    
+
     def has_signal_for_candle(self, symbol: str, timeframe: str, candle_time: datetime) -> bool:
-        """Check if we already recorded a signal for this candle"""
         with self._get_conn() as conn:
             row = conn.execute("""
-                SELECT COUNT(*) as cnt FROM signals 
+                SELECT COUNT(*) as cnt FROM signals
                 WHERE symbol = ? AND timeframe = ? AND timestamp >= ?
             """, (symbol, timeframe, candle_time.isoformat())).fetchone()
             return row['cnt'] > 0
-    
-    # === Exchange Settings ===
-    
+
+    # === Exchange Settings (with encryption) ===
+
     def save_exchange_settings(self, settings: ExchangeSettings):
+        encrypted_key = migrate_plaintext_key(settings.api_key)
+        encrypted_secret = migrate_plaintext_key(settings.api_secret)
         with self._get_conn() as conn:
             conn.execute("""
-                INSERT OR REPLACE INTO exchange_settings 
+                INSERT OR REPLACE INTO exchange_settings
                 (exchange, api_key, api_secret, testnet, enabled, position_size_usdt, auto_trade)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (settings.exchange, settings.api_key, settings.api_secret,
+            """, (settings.exchange, encrypted_key, encrypted_secret,
                   1 if settings.testnet else 0, 1 if settings.enabled else 0,
                   settings.position_size_usdt, 1 if settings.auto_trade else 0))
-    
+
     def get_exchange_settings(self, exchange: str) -> Optional[ExchangeSettings]:
         with self._get_conn() as conn:
             row = conn.execute(
                 "SELECT * FROM exchange_settings WHERE exchange = ?",
                 (exchange,)
             ).fetchone()
-            
             if row:
                 return ExchangeSettings(
                     id=row['id'], exchange=row['exchange'],
-                    api_key=row['api_key'] or "", api_secret=row['api_secret'] or "",
+                    api_key=decrypt_value(row['api_key'] or ""),
+                    api_secret=decrypt_value(row['api_secret'] or ""),
                     testnet=bool(row['testnet']), enabled=bool(row['enabled']),
                     position_size_usdt=row['position_size_usdt'],
                     auto_trade=bool(row['auto_trade'])
                 )
             return None
-    
+
     def get_all_exchange_settings(self) -> List[ExchangeSettings]:
         with self._get_conn() as conn:
             rows = conn.execute("SELECT * FROM exchange_settings").fetchall()
             return [ExchangeSettings(
                 id=r['id'], exchange=r['exchange'],
-                api_key=r['api_key'] or "", api_secret=r['api_secret'] or "",
+                api_key=decrypt_value(r['api_key'] or ""),
+                api_secret=decrypt_value(r['api_secret'] or ""),
                 testnet=bool(r['testnet']), enabled=bool(r['enabled']),
                 position_size_usdt=r['position_size_usdt'],
                 auto_trade=bool(r['auto_trade'])
             ) for r in rows]
-    
+
     # === PnL Calculations ===
-    
+
     def get_total_pnl(self) -> Dict[str, float]:
         with self._get_conn() as conn:
-            # Realized PnL from closed positions
             realized = conn.execute(
                 "SELECT COALESCE(SUM(realized_pnl), 0) as total FROM positions WHERE status = 'CLOSED'"
             ).fetchone()['total']
-            
-            # Unrealized PnL from open positions
             unrealized = conn.execute(
                 "SELECT COALESCE(SUM(unrealized_pnl), 0) as total FROM positions WHERE status = 'OPEN'"
             ).fetchone()['total']
-            
             return {
                 'realized_pnl': realized,
                 'unrealized_pnl': unrealized,
                 'total_pnl': realized + unrealized
             }
-    
+
     def get_pnl_by_symbol(self) -> List[Dict]:
         with self._get_conn() as conn:
             rows = conn.execute("""
@@ -486,39 +505,36 @@ class Database:
                        SUM(CASE WHEN status = 'CLOSED' AND realized_pnl < 0 THEN 1 ELSE 0 END) as losing_trades
                 FROM positions
                 GROUP BY symbol, exchange, timeframe
-                ORDER BY (SUM(CASE WHEN status = 'CLOSED' THEN realized_pnl ELSE 0 END) + 
+                ORDER BY (SUM(CASE WHEN status = 'CLOSED' THEN realized_pnl ELSE 0 END) +
                          SUM(CASE WHEN status = 'OPEN' THEN unrealized_pnl ELSE 0 END)) DESC
             """).fetchall()
-            
             return [dict(r) for r in rows]
-    
+
     # === App Settings ===
-    
+
     def set_setting(self, key: str, value: Any):
         with self._get_conn() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)",
                 (key, json.dumps(value))
             )
-    
+
     def get_setting(self, key: str, default: Any = None) -> Any:
         with self._get_conn() as conn:
             row = conn.execute(
-                "SELECT value FROM app_settings WHERE key = ?",
-                (key,)
+                "SELECT value FROM app_settings WHERE key = ?", (key,)
             ).fetchone()
-            
             if row:
                 return json.loads(row['value'])
             return default
-    
+
     # === Upcoming Listings Operations ===
-    
+
     def add_upcoming_listing(self, listing: UpcomingListing) -> int:
         with self._get_conn() as conn:
             cursor = conn.execute("""
-                INSERT OR REPLACE INTO upcoming_listings 
-                (symbol, base_asset, exchange, listing_date, announcement_url, 
+                INSERT OR REPLACE INTO upcoming_listings
+                (symbol, base_asset, exchange, listing_date, announcement_url,
                  trading_pairs, source, notes, notified, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (listing.symbol, listing.base_asset, listing.exchange,
@@ -526,41 +542,32 @@ class Database:
                   listing.trading_pairs, listing.source, listing.notes,
                   1 if listing.notified else 0, listing.created_at.isoformat()))
             return cursor.lastrowid
-    
+
     def get_upcoming_listings(self, exchange: str = None, include_past: bool = False) -> List[UpcomingListing]:
         with self._get_conn() as conn:
             query = "SELECT * FROM upcoming_listings WHERE 1=1"
             params = []
-            
             if exchange:
                 query += " AND exchange = ?"
                 params.append(exchange)
-            
             if not include_past:
                 query += " AND listing_date > datetime('now')"
-            
             query += " ORDER BY listing_date ASC"
-            
             rows = conn.execute(query, params).fetchall()
-            
             return [UpcomingListing(
-                id=r['id'],
-                symbol=r['symbol'],
-                base_asset=r['base_asset'],
+                id=r['id'], symbol=r['symbol'], base_asset=r['base_asset'],
                 exchange=r['exchange'],
                 listing_date=datetime.fromisoformat(r['listing_date']),
                 announcement_url=r['announcement_url'],
-                trading_pairs=r['trading_pairs'] or '',
-                source=r['source'],
-                notes=r['notes'] or '',
-                notified=bool(r['notified']),
+                trading_pairs=r['trading_pairs'] or '', source=r['source'],
+                notes=r['notes'] or '', notified=bool(r['notified']),
                 created_at=datetime.fromisoformat(r['created_at'])
             ) for r in rows]
-    
+
     def delete_upcoming_listing(self, listing_id: int):
         with self._get_conn() as conn:
             conn.execute("DELETE FROM upcoming_listings WHERE id = ?", (listing_id,))
-    
+
     def mark_listing_notified(self, listing_id: int):
         with self._get_conn() as conn:
             conn.execute("UPDATE upcoming_listings SET notified = 1 WHERE id = ?", (listing_id,))
