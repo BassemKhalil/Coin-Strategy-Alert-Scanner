@@ -2,13 +2,12 @@
 Gaussian Channel Strategy v3.1 - Core Logic
 Ported from Pine Script v6 by @DonovanWall
 
-Uses recursive multi-pole IIR Gaussian filter matching TradingView's
-Pine Script implementation with binomial coefficient feedback terms.
+Uses cascaded-EMA Gaussian filter matching TradingView's Pine Script
+implementation exactly (including integer period truncation).
 """
 
 import numpy as np
 import pandas as pd
-from math import comb
 from typing import Tuple, Optional, Dict, Any
 from dataclasses import dataclass, asdict
 from enum import Enum
@@ -59,8 +58,8 @@ class GaussianChannel:
     """
     Gaussian Channel Strategy v3.1
 
-    Uses recursive multi-pole IIR Gaussian filter matching TradingView's
-    Pine Script with binomial coefficient feedback terms.
+    Uses cascaded-EMA Gaussian filter matching TradingView's Pine Script
+    implementation exactly (including integer period truncation).
     """
 
     def __init__(self, params: Optional[StrategyParams] = None):
@@ -94,37 +93,24 @@ class GaussianChannel:
     @staticmethod
     def _gaussian_filter(data: np.ndarray, alpha: float, poles: int) -> np.ndarray:
         """
-        Recursive multi-pole Gaussian filter matching TradingView Pine Script.
+        Cascaded-EMA Gaussian filter matching TradingView Pine Script exactly.
 
-        For p poles the IIR formula is:
-          filt[i] = α^p · src[i]
-                  + Σ(k=1..p) [(-1)^(k+1) · C(p,k) · (1-α)^k · filt[i-k]]
+        Pine Script implementation:
+            gaussianFilter(data, a, p) =>
+                ema1 = ta.ema(data, int(2/a))
+                result = ema1
+                if p >= 2: result := ta.ema(result, int(2/a))
+                if p >= 3: result := ta.ema(result, int(2/a))
+                if p >= 4: result := ta.ema(result, int(2/a))
+                result
 
-        where C(p,k) is the binomial coefficient. Previous values that fall
-        before the start of the array are treated as 0 (matching Pine's nz()).
+        The int(2/a) truncation is critical for matching TradingView values.
         """
-        p = min(poles, 9)
-        n = len(data)
-        filt = np.zeros(n)
-
-        alpha_p = alpha ** p
-        one_minus_alpha = 1.0 - alpha
-
-        # Precompute feedback coefficients: (-1)^(k+1) * C(p,k) * (1-α)^k
-        coeffs = []
-        for k in range(1, p + 1):
-            sign = (-1) ** (k + 1)
-            coeffs.append(sign * comb(p, k) * (one_minus_alpha ** k))
-
-        for i in range(n):
-            val = alpha_p * data[i]
-            for k_idx, c in enumerate(coeffs):
-                j = i - (k_idx + 1)
-                if j >= 0:
-                    val += c * filt[j]
-            filt[i] = val
-
-        return filt
+        ema_period = int(2 / alpha)
+        result = pd.Series(data).ewm(span=ema_period, adjust=False).mean().values
+        for _ in range(1, poles):
+            result = pd.Series(result).ewm(span=ema_period, adjust=False).mean().values
+        return result
     
     def calculate(self, df: pd.DataFrame) -> pd.DataFrame:
         """
