@@ -1,5 +1,5 @@
 /* ============================================
-   GAUSSIAN CHANNEL TRADER - DASHBOARD STYLES
+   PORTFOLIO TOOLS - DASHBOARD STYLES
    Dark theme trading dashboard with clean aesthetics
    ============================================ */
 
@@ -1012,4 +1012,208 @@ tr.signal-exit {
 
 ::-webkit-scrollbar-thumb:hover {
   background: var(--border-light);
+}
+
+/* ============================================
+   ERROR BANNER
+   ============================================ */
+
+.error-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-md);
+  background: var(--danger-bg);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-md);
+  margin-bottom: var(--space-lg);
+  color: var(--danger);
+}
+
+.error-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--danger);
+  color: white;
+  font-size: 0.75rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.error-text {
+  flex: 1;
+  font-size: 0.9rem;
+}
+
+/* ============================================
+   STRATEGY BADGE & DESCRIPTION
+   ============================================ */
+
+.strategy-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: rgba(139, 92, 246, 0.15);
+  color: var(--accent-secondary);
+  font-size: 0.72rem;
+  font-weight: 500;
+  font-family: var(--font-mono);
+  text-transform: lowercase;
+}
+
+.strategy-desc {
+  display: block;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-top: var(--space-xs);
+  line-height: 1.4;
+}
+
+/* ============================================
+   CHECKBOX GROUP
+   ============================================ */
+
+.checkbox-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+.checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.checkbox-label input[type="checkbox"] {
+  accent-color: var(--accent-primary);
+}
+
+/* ============================================
+   SORTABLE TABLE HEADERS
+   ============================================ */
+
+.sortable-th {
+  cursor: pointer;
+  user-select: none;
+  position: relative;
+  padding-right: 18px !important;
+  transition: color 0.15s;
+}
+
+.sortable-th:hover {
+  color: var(--accent-primary);
+}
+
+.sortable-th::after {
+  content: '\2195';
+  position: absolute;
+  right: 4px;
+  font-size: 0.7rem;
+  opacity: 0.35;
+}
+
+.sortable-th.sorted-asc::after {
+  content: '\25B2';
+  opacity: 1;
+  color: var(--accent-primary);
+}
+
+.sortable-th.sorted-desc::after {
+  content: '\25BC';
+  opacity: 1;
+  color: var(--accent-primary);
+}
+
+/* ============================================
+   SCANNER LOG BAR
+   ============================================ */
+
+.scanner-log {
+  margin-top: var(--space-md);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: var(--space-sm);
+  max-height: 160px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.6;
+}
+
+.scanner-log-line {
+  display: flex;
+  gap: var(--space-sm);
+  padding: 1px 0;
+  border-bottom: 1px solid rgba(255,255,255,0.03);
+}
+
+.scanner-log-line .log-time {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  min-width: 70px;
+}
+
+.scanner-log-line .log-msg {
+  color: var(--text-secondary);
+}
+
+/* ============================================
+   SIGNAL ACTIONS & DELETE
+   ============================================ */
+
+.card-actions-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.signal-actions {
+  display: flex;
+  gap: var(--space-xs);
+}
+
+.btn-sm {
+  padding: 3px 10px;
+  font-size: 0.72rem;
+}
+
+.signal-status-cell {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.btn-delete-signal {
+  opacity: 0;
+  transition: opacity 0.15s;
+  font-size: 0.7rem;
+  color: var(--danger);
+}
+
+tr:hover .btn-delete-signal {
+  opacity: 0.7;
+}
+
+.btn-delete-signal:hover {
+  opacity: 1 !important;
+}
+
+.th-checkbox,
+.td-checkbox {
+  width: 32px;
+  text-align: center;
+}
+
+.td-checkbox input[type="checkbox"],
+.th-checkbox input[type="checkbox"] {
+  accent-color: var(--accent-primary);
 }

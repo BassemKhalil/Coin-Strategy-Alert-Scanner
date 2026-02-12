@@ -1,10 +1,18 @@
-# Gaussian Channel Trader - Web Application
+# Portfolio Tools - Multi-Strategy Trading Dashboard
 
-A full-stack web application for monitoring and trading based on the Gaussian Channel strategy v3.1.
+A full-stack web application for monitoring and trading across multiple exchanges using pluggable trading strategies.
 
 ## Features
 
-### 📊 Signal Screener
+### Multi-Strategy Support
+- **Gaussian Channel v3.1** - Original strategy using cascaded EMA approximation
+- **RSI (Relative Strength Index)** - Oversold/overbought crossover signals
+- **MACD Crossover** - Moving average convergence/divergence signals
+- **Bollinger Bands Breakout** - Price breakout above/below bands
+- **EMA Crossover** - Fast/slow exponential moving average crossover
+- **Pluggable architecture** - Add custom strategies by extending `BaseStrategy`
+
+### Signal Screener
 - **Multi-exchange support**: Binance, MEXC, ByBit, Coinbase, HyperLiquid
 - **Multi-timeframe scanning**: 1m, 5m, 15m, 30m, 1h, 4h, 1d, 1w
 - **Real-time alerts**: WebSocket-powered live updates
@@ -12,56 +20,56 @@ A full-stack web application for monitoring and trading based on the Gaussian Ch
   - **All Buy Signals**: Any coin that triggers a buy signal
   - **Virgin Signals Only**: First-ever triggers on coins (highest alpha potential)
 
-### 📋 New Listings Monitor
-- **Real-time listing detection**: Automatically detects new coin listings
-- **Multi-exchange coverage**: Monitor Binance, MEXC, ByBit, Coinbase, HyperLiquid
-- **Listing history**: Track recently listed coins with price performance
+### New Listings Monitor
+- Real-time listing detection across exchanges
+- Listing history with price performance tracking
 
-### ⏰ Upcoming Listings Tracker
-- **Countdown timer**: See exactly when coins will be listed
-- **Manual entry**: Add announced listings manually
-- **Announcement links**: Direct links to exchange announcements
-- **Alerts**: Get notified before listings go live
+### Upcoming Listings Tracker
+- Countdown timers for announced listings
+- Manual entry with announcement links
 
-### 💹 Automated Trading
-- **Auto-execute on signals**: Configurable per exchange
-- **Position tracking**: Real-time unrealized PnL
-- **Manual trading**: Execute trades directly from the dashboard
+### Automated Trading
+- Auto-execute on signals (configurable per exchange)
+- Real-time position tracking with unrealized PnL
 
-### 📈 PnL Tracking
-- **Per-coin PnL**: Track performance by symbol
-- **Total PnL**: Realized + unrealized combined
-- **Trade history**: Full audit trail of all trades
+### Security
+- **Encrypted API keys** at rest using Fernet (AES-128-CBC) symmetric encryption
+- Masked keys in API responses (shows `***` + last 4 chars)
 
-### ⚙️ Exchange API Settings
-- **Secure configuration**: API keys stored locally
-- **Testnet support**: Test with fake money first
-- **Connection testing**: Verify credentials before going live
+### Error Handling
+- User-friendly error messages instead of raw HTTP codes
+- Custom exception hierarchy with context-aware messages
+- Frontend error banner with dismiss functionality
 
 ## Architecture
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐
-│                         FRONTEND (React)                          │
-│    Dashboard │ Signals │ Positions │ PnL │ Settings               │
-└────────────────────────────┬─────────────────────────────────────┘
-                             │ HTTP/WebSocket
-┌────────────────────────────▼─────────────────────────────────────┐
-│                       BACKEND (FastAPI)                           │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────────────────┐   │
-│  │   REST API  │  │  WebSocket  │  │    Scanner Service      │   │
-│  │  /api/*     │  │    /ws      │  │  (background task)      │   │
-│  └─────────────┘  └─────────────┘  └─────────────────────────┘   │
-│         │                │                     │                  │
-│  ┌──────▼────────────────▼─────────────────────▼──────────────┐  │
-│  │                     Database (SQLite)                       │  │
-│  │   Trades │ Positions │ Signals │ Settings                   │  │
+│                      FRONTEND (React 18 + Vite 5)                │
+│  Components │ Pages │ Hooks │ Config                             │
+└───────────────────────────┬──────────────────────────────────────┘
+                            │ HTTP/WebSocket
+┌───────────────────────────▼──────────────────────────────────────┐
+│                     BACKEND (FastAPI + Python 3.10+)              │
+│  ┌─────────────┐  ┌───────────┐  ┌──────────────────────────┐   │
+│  │  REST API   │  │ WebSocket │  │   Scanner Service        │   │
+│  │  /api/*     │  │   /ws     │  │   (background task)      │   │
+│  └─────────────┘  └───────────┘  └──────────────────────────┘   │
+│         │              │                    │                     │
+│  ┌──────▼──────────────▼────────────────────▼────────────────┐  │
+│  │                  Strategy Registry                         │  │
+│  │  Gaussian │ RSI │ MACD │ Bollinger │ EMA │ Custom...      │  │
 │  └────────────────────────────────────────────────────────────┘  │
 │         │                                                        │
-│  ┌──────▼────────────────────────────────────────────────────┐   │
-│  │                   Exchange Clients                         │   │
-│  │              Binance  │  MEXC                              │   │
-│  └────────────────────────────────────────────────────────────┘   │
+│  ┌──────▼────────────────────────────────────────────────────┐  │
+│  │          Database (SQLite) + Encryption Layer              │  │
+│  │   Trades │ Positions │ Signals │ Settings (encrypted)     │  │
+│  └────────────────────────────────────────────────────────────┘  │
+│         │                                                        │
+│  ┌──────▼────────────────────────────────────────────────────┐  │
+│  │                  Exchange Clients                          │  │
+│  │   Binance │ MEXC │ ByBit │ Coinbase │ HyperLiquid        │  │
+│  └────────────────────────────────────────────────────────────┘  │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -70,24 +78,14 @@ A full-stack web application for monitoring and trading based on the Gaussian Ch
 ### Prerequisites
 - Python 3.10+
 - Node.js 18+
-- npm or yarn
+- npm
 
 ### 1. Backend Setup
 
 ```bash
 cd backend
-
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# Install dependencies
 pip install -r requirements.txt
-
-# Start the server
 python main.py
-# Or with uvicorn directly:
-uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
 The API will be available at `http://localhost:8000`
@@ -96,11 +94,7 @@ The API will be available at `http://localhost:8000`
 
 ```bash
 cd frontend
-
-# Install dependencies
 npm install
-
-# Start development server
 npm run dev
 ```
 
@@ -110,7 +104,7 @@ The dashboard will be available at `http://localhost:3000`
 
 1. Open the dashboard at `http://localhost:3000`
 2. Go to **Settings** tab
-3. Enter your Binance/MEXC API credentials
+3. Enter your exchange API credentials
 4. Enable **Testnet Mode** for testing
 5. Click **Test Connection** to verify
 6. Save settings
@@ -118,32 +112,59 @@ The dashboard will be available at `http://localhost:3000`
 ### 4. Start Scanning
 
 1. Go to **Dashboard** tab
-2. Select exchanges and timeframes
-3. Adjust strategy parameters if needed
-4. Click **Start Scanner**
+2. Select a **strategy** from the dropdown
+3. Configure strategy parameters
+4. Select exchanges and timeframes
+5. Click **Start Scanner**
+
+## Running Tests
+
+### Backend Tests (pytest)
+
+```bash
+cd backend
+python -m pytest tests/ -v
+```
+
+117 tests covering:
+- Strategy registry and all 5 strategy implementations
+- Database CRUD operations (trades, positions, signals, settings)
+- API key encryption/decryption
+- Error handling module
+- FastAPI REST endpoints
+
+### Frontend Tests (vitest)
+
+```bash
+cd frontend
+npm test
+```
+
+31 tests covering:
+- Common UI components (StatusBadge, Card, Tabs, PnLCard, ErrorMessage)
+- SignalRow and PositionRow components
+- API utility function (error handling, request forwarding)
 
 ## API Endpoints
 
+### Strategies
+- `GET /api/strategies` - List all available strategies with parameters
+
 ### Scanner
 - `GET /api/scanner/status` - Get scanner status
-- `POST /api/scanner/start` - Start the scanner
+- `POST /api/scanner/start` - Start scanner with strategy config
 - `POST /api/scanner/stop` - Stop the scanner
 
 ### Signals
-- `GET /api/signals` - Get all signals
-- `POST /api/signals/check` - Check specific symbol
+- `GET /api/signals` - Get all signals (filterable)
+- `GET /api/signals/virgin` - Get virgin signals only
+- `POST /api/signals/check` - Check specific symbol with any strategy
 
-### Positions
-- `GET /api/positions` - Get all positions
-- `GET /api/positions/open` - Get open positions only
-
-### Trades
+### Positions & Trades
+- `GET /api/positions/open` - Get open positions
 - `GET /api/trades` - Get trade history
 - `POST /api/trades/execute` - Execute manual trade
-
-### PnL
 - `GET /api/pnl/total` - Get total PnL
-- `GET /api/pnl/by-symbol` - Get PnL breakdown by symbol
 
 ### Settings
 - `GET /api/settings/exchanges` - Get all exchange settings
@@ -151,112 +172,106 @@ The dashboard will be available at `http://localhost:3000`
 - `POST /api/settings/exchanges/{exchange}/test` - Test connection
 
 ### WebSocket
-- `WS /ws` - Real-time updates for signals, trades, positions
+- `WS /ws` - Real-time updates (signals, trades, positions)
 
-## Strategy Parameters
+## Adding Custom Strategies
 
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| `poles` | 4 | Number of poles (1-9). Higher = smoother |
-| `period` | 144 | Sampling period. Higher = more lag |
-| `multiplier` | 1.414 | Band width multiplier |
-| `reduced_lag` | false | Enable lag reduction |
-| `fast_response` | false | Enable faster signal response |
+Create a new file in `backend/strategies/` extending `BaseStrategy`:
 
-## Signal Logic
+```python
+from strategies.base import BaseStrategy, StrategyParameter, SignalType
 
-**Long Entry**: Price closes ABOVE upper band (crossover)
-**Long Exit**: Price closes BELOW upper band (crossunder)
+class MyStrategy(BaseStrategy):
+    @property
+    def name(self): return "my_strategy"
 
-```
-Entry:  close[prev] <= hband[prev] AND close[current] > hband[current]
-Exit:   close[prev] >= hband[prev] AND close[current] < hband[current]
-```
+    @property
+    def display_name(self): return "My Custom Strategy"
 
-## Production Deployment
+    @property
+    def description(self): return "Description of what it does"
 
-### Backend
-```bash
-# Install gunicorn
-pip install gunicorn
+    @property
+    def parameters(self):
+        return [StrategyParameter("period", "Period", "int", 20, 5, 200)]
 
-# Run with gunicorn
-gunicorn main:app -w 4 -k uvicorn.workers.UvicornWorker -b 0.0.0.0:8000
-```
+    def calculate(self, df):
+        # Add 'signal' column: 1=LONG_ENTRY, -1=LONG_EXIT, 0=NONE
+        ...
 
-### Frontend
-```bash
-# Build for production
-npm run build
+    def _extract_indicators(self, last_row):
+        return {"my_indicator": float(last_row.get("my_col", 0))}
 
-# Serve with nginx or similar
-# Point to dist/ folder
+    def _get_position_status(self, last_row):
+        return "neutral"
 ```
 
-### Docker (Coming Soon)
-```bash
-docker-compose up -d
+Then register it in `backend/strategies/__init__.py`:
+```python
+from strategies.my_strategy import MyStrategy
+register_strategy(MyStrategy)
 ```
-
-## Security Considerations
-
-⚠️ **Important Security Notes**:
-
-1. **Never commit API keys** - Use environment variables or .env files
-2. **Use testnet first** - Always test with fake money
-3. **Set position limits** - Don't risk more than you can lose
-4. **Monitor regularly** - Automated trading still needs oversight
-5. **Secure your server** - Use HTTPS, firewall, etc.
 
 ## File Structure
 
 ```
-gaussian_webapp/
 ├── backend/
-│   ├── main.py           # FastAPI app & endpoints
-│   ├── strategy.py       # Gaussian Channel logic
-│   ├── exchanges.py      # Binance/MEXC clients
-│   ├── database.py       # SQLite models & operations
-│   ├── scanner.py        # Background scanner service
+│   ├── main.py              # FastAPI app & REST endpoints
+│   ├── scanner.py            # Background scanner service
+│   ├── database.py           # SQLite models & operations
+│   ├── exchanges.py          # Multi-exchange clients
+│   ├── encryption.py         # Fernet encryption for API keys
+│   ├── errors.py             # Custom exception hierarchy
+│   ├── listings.py           # New/upcoming listing monitor
+│   ├── strategy.py           # Backward-compat shim
+│   ├── strategies/
+│   │   ├── __init__.py       # Strategy registry
+│   │   ├── base.py           # Abstract base class
+│   │   ├── gaussian_channel.py
+│   │   ├── rsi_strategy.py
+│   │   ├── macd_strategy.py
+│   │   ├── bollinger_bands.py
+│   │   └── ema_crossover.py
+│   ├── tests/
+│   │   ├── conftest.py       # Shared test fixtures
+│   │   ├── test_strategies.py
+│   │   ├── test_database.py
+│   │   ├── test_encryption.py
+│   │   ├── test_errors.py
+│   │   └── test_api.py
 │   └── requirements.txt
 ├── frontend/
 │   ├── src/
-│   │   ├── App.jsx       # Main React app
-│   │   ├── main.jsx      # Entry point
-│   │   └── styles/
-│   │       └── main.css  # Dashboard styles
+│   │   ├── App.jsx           # Root shell component
+│   │   ├── main.jsx          # Entry point
+│   │   ├── config.js         # Constants
+│   │   ├── hooks/
+│   │   │   ├── useApi.js     # API fetch wrapper
+│   │   │   └── useWebSocket.js
+│   │   ├── components/
+│   │   │   ├── Common.jsx    # StatusBadge, Card, Tabs, PnLCard, ErrorMessage
+│   │   │   ├── SignalRow.jsx
+│   │   │   ├── PositionRow.jsx
+│   │   │   ├── ListingRows.jsx
+│   │   │   ├── ScannerControls.jsx
+│   │   │   ├── SymbolChecker.jsx
+│   │   │   └── ExchangeSettings.jsx
+│   │   ├── pages/
+│   │   │   ├── Dashboard.jsx
+│   │   │   ├── SignalsPage.jsx
+│   │   │   ├── ListingsPage.jsx
+│   │   │   ├── PositionsPage.jsx
+│   │   │   └── SettingsPage.jsx
+│   │   ├── styles/
+│   │   │   └── main.css
+│   │   └── test/
+│   │       └── setup.js
 │   ├── index.html
 │   ├── package.json
 │   └── vite.config.js
 └── README.md
 ```
 
-## Troubleshooting
-
-### "WebSocket disconnected"
-- Check if backend is running on port 8000
-- Check browser console for errors
-- Verify CORS settings
-
-### "Failed to fetch symbols"
-- Check internet connection
-- Verify exchange API is accessible
-- Try with VPN if in restricted region
-
-### "Order failed"
-- Check API key permissions
-- Verify sufficient balance
-- Check if testnet/mainnet matches
-
-### "Scanner not finding signals"
-- Verify timeframe is correct
-- Check if coins have enough history
-- Try adjusting strategy parameters
-
-## License
-
-For personal use. The Gaussian Channel indicator is credited to @DonovanWall.
-
 ## Disclaimer
 
-⚠️ **Trading cryptocurrencies involves substantial risk of loss and is not suitable for all investors. Past performance is not indicative of future results. This software is for educational purposes only. Use at your own risk.**
+Trading cryptocurrencies involves substantial risk of loss. This software is for educational purposes only. Use at your own risk.

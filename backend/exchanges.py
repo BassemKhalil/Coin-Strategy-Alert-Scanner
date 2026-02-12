@@ -1,8 +1,11 @@
 """
 Multi-Exchange Client
-Supports Binance, MEXC, ByBit, Coinbase, and HyperLiquid with unified interface
+Supports Binance, MEXC, ByBit, Coinbase, and HyperLiquid with unified interface.
+All exchange clients implement a common BaseExchangeClient ABC.
 """
 
+import asyncio
+import json
 import pandas as pd
 import numpy as np
 import time
@@ -63,38 +66,39 @@ class Position:
 
 class BaseExchangeClient(ABC):
     """Abstract base class for exchange clients"""
-    
+
     def __init__(self, api_key: str = "", api_secret: str = "", testnet: bool = False):
         self.api_key = api_key
         self.api_secret = api_secret
         self.testnet = testnet
         self._session: Optional[aiohttp.ClientSession] = None
-    
+
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession()
+            timeout = aiohttp.ClientTimeout(total=30)
+            self._session = aiohttp.ClientSession(timeout=timeout)
         return self._session
-    
+
     async def close(self):
         if self._session and not self._session.closed:
             await self._session.close()
-    
+
     @abstractmethod
     async def get_symbols(self, quote_asset: str = "USDT") -> Dict[str, CoinInfo]:
         pass
-    
+
     @abstractmethod
     async def get_ohlcv(self, symbol: str, interval: str, limit: int) -> pd.DataFrame:
         pass
-    
+
     @abstractmethod
     async def get_ticker_price(self, symbol: str) -> float:
         pass
-    
+
     @abstractmethod
     async def place_market_order(self, symbol: str, side: str, quote_amount: float) -> OrderResult:
         pass
-    
+
     @abstractmethod
     async def get_balances(self) -> Dict[str, float]:
         pass
@@ -318,14 +322,18 @@ class MEXCClient(BaseExchangeClient):
             return symbols
         
         for s in data['symbols']:
-            if s.get('quoteAsset') == quote_asset and s.get('status') == 'ENABLED':
+            quote_match = s.get('quoteAsset') == quote_asset
+            # MEXC v3 uses status "1" for active, may also use "ENABLED"
+            status_ok = s.get('status') in ('ENABLED', '1', 'TRADING')
+            spot_ok = s.get('isSpotTradingAllowed', True)
+            if quote_match and status_ok and spot_ok:
                 symbols[s['symbol']] = CoinInfo(
                     symbol=s['symbol'],
                     base_asset=s['baseAsset'],
                     quote_asset=s['quoteAsset'],
                     status=s['status']
                 )
-        
+
         return symbols
     
     async def get_ohlcv(self, symbol: str, interval: str = "1d", limit: int = 500) -> pd.DataFrame:
@@ -406,54 +414,71 @@ class MEXCClient(BaseExchangeClient):
 
 
 class ByBitClient(BaseExchangeClient):
-    """ByBit exchange client"""
-    
+    """ByBit exchange client (v5 API)"""
+
     INTERVALS = {
         "1m": "1", "5m": "5", "15m": "15", "30m": "30",
         "1h": "60", "4h": "240", "1d": "D", "1w": "W"
     }
-    
+
     def __init__(self, api_key: str = "", api_secret: str = "", testnet: bool = False):
         super().__init__(api_key, api_secret, testnet)
         if testnet:
             self.base_url = "https://api-testnet.bybit.com"
         else:
             self.base_url = "https://api.bybit.com"
-    
-    def _sign(self, params: dict) -> dict:
-        timestamp = int(time.time() * 1000)
-        params['timestamp'] = timestamp
-        params['api_key'] = self.api_key
-        
-        param_str = '&'.join([f"{k}={v}" for k, v in sorted(params.items())])
-        signature = hmac.new(
+        self.recv_window = "5000"
+
+    def _sign_v5(self, timestamp: str, payload: str) -> str:
+        """ByBit v5 signing: HMAC-SHA256 of timestamp + apiKey + recvWindow + payload"""
+        sign_str = timestamp + self.api_key + self.recv_window + payload
+        return hmac.new(
             self.api_secret.encode('utf-8'),
-            param_str.encode('utf-8'),
+            sign_str.encode('utf-8'),
             hashlib.sha256
         ).hexdigest()
-        params['sign'] = signature
-        return params
-    
+
     async def _request(self, method: str, endpoint: str, params: dict = None, signed: bool = False) -> dict:
         session = await self._get_session()
         params = params or {}
-        
+
+        timestamp = str(int(time.time() * 1000))
         headers = {'Content-Type': 'application/json'}
-        
+
         if signed and self.api_key:
-            params = self._sign(params)
-        
+            if method == 'GET':
+                query_string = '&'.join([f"{k}={v}" for k, v in params.items()])
+                signature = self._sign_v5(timestamp, query_string)
+            else:
+                payload = json.dumps(params)
+                signature = self._sign_v5(timestamp, payload)
+
+            headers.update({
+                'X-BAPI-API-KEY': self.api_key,
+                'X-BAPI-SIGN': signature,
+                'X-BAPI-TIMESTAMP': timestamp,
+                'X-BAPI-RECV-WINDOW': self.recv_window,
+            })
+
         url = f"{self.base_url}{endpoint}"
-        
+
         try:
             if method == 'GET':
                 async with session.get(url, params=params, headers=headers) as resp:
                     data = await resp.json()
+                    if data.get('retCode', 0) != 0:
+                        return {"error": data.get('retMsg', 'Unknown ByBit error')}
                     return data.get('result', data)
             elif method == 'POST':
                 async with session.post(url, json=params, headers=headers) as resp:
                     data = await resp.json()
+                    if data.get('retCode', 0) != 0:
+                        return {"error": data.get('retMsg', 'Unknown ByBit error')}
                     return data.get('result', data)
+        except asyncio.TimeoutError:
+            return {"error": "Connection to ByBit timed out. Please try again."}
+        except aiohttp.ClientError as e:
+            return {"error": f"Network error connecting to ByBit: {e}"}
         except Exception as e:
             return {"error": str(e)}
     
@@ -609,12 +634,33 @@ class CoinbaseClient(BaseExchangeClient):
     async def get_symbols(self, quote_asset: str = "USDT") -> Dict[str, CoinInfo]:
         # Coinbase uses USD primarily, map USDT requests to USD
         quote = "USD" if quote_asset == "USDT" else quote_asset
-        data = await self._request('GET', '/api/v3/brokerage/products')
         symbols = {}
-        
+
+        # Try public Exchange API first (no auth required)
+        session = await self._get_session()
+        try:
+            async with session.get("https://api.exchange.coinbase.com/products") as resp:
+                if resp.status == 200:
+                    products = await resp.json()
+                    for s in products:
+                        if s.get('quote_currency') == quote and s.get('status') == 'online':
+                            symbol = s['id'].replace('-', '')
+                            symbols[symbol] = CoinInfo(
+                                symbol=symbol,
+                                base_asset=s['base_currency'],
+                                quote_asset=s['quote_currency'],
+                                status=s['status']
+                            )
+                    return symbols
+        except Exception:
+            pass
+
+        # Fallback: try authenticated brokerage API
+        data = await self._request('GET', '/api/v3/brokerage/products')
+
         if not data or 'products' not in data:
             return symbols
-        
+
         for s in data['products']:
             if s.get('quote_currency_id') == quote and s.get('status') == 'online':
                 symbol = s['product_id'].replace('-', '')
@@ -624,7 +670,7 @@ class CoinbaseClient(BaseExchangeClient):
                     quote_asset=s['quote_currency_id'],
                     status=s['status']
                 )
-        
+
         return symbols
     
     async def get_ohlcv(self, symbol: str, interval: str = "1d", limit: int = 500) -> pd.DataFrame:
