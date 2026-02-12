@@ -1,17 +1,14 @@
 import React from 'react';
-import { Card, Tabs, PnLCard, StatusBadge } from '../components/Common';
+import { Card, Tabs, PnLCard } from '../components/Common';
 import { SignalRow } from '../components/SignalRow';
 import { PositionRow } from '../components/PositionRow';
-import { ScannerControls } from '../components/ScannerControls';
 import { SymbolChecker } from '../components/SymbolChecker';
 import { useSortable } from '../hooks/useSortable';
 
 export function Dashboard({
   pnl, signals, virginSignals, positions,
   signalTab, setSignalTab,
-  scannerRunning, scannerConfig, setScannerConfig,
-  onStartScanner, onStopScanner,
-  strategies, scannerLogs,
+  strategies,
   onClearSignals, onDeleteSignal,
 }) {
   const displayedSignals = signalTab === 'virgin' ? virginSignals : signals;
@@ -28,22 +25,6 @@ export function Dashboard({
           <SymbolChecker strategies={strategies} />
         </Card>
       </div>
-
-      <Card
-        title="Scanner Controls"
-        className="scanner-card"
-        actions={<StatusBadge active={scannerRunning} label={scannerRunning ? 'Running' : 'Stopped'} />}
-      >
-        <ScannerControls
-          config={scannerConfig}
-          setConfig={setScannerConfig}
-          running={scannerRunning}
-          onStart={onStartScanner}
-          onStop={onStopScanner}
-          strategies={strategies}
-          logs={scannerLogs}
-        />
-      </Card>
 
       <div className="dashboard-grid">
         <Card

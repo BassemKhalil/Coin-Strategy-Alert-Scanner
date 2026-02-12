@@ -201,9 +201,7 @@ export default function App() {
           <Dashboard
             pnl={pnl} signals={signals} virginSignals={virginSignals} positions={positions}
             signalTab={signalTab} setSignalTab={setSignalTab}
-            scannerRunning={scannerRunning} scannerConfig={scannerConfig} setScannerConfig={setScannerConfig}
-            onStartScanner={handleStartScanner} onStopScanner={handleStopScanner}
-            strategies={strategies} scannerLogs={scannerLogs}
+            strategies={strategies}
             onClearSignals={handleClearSignals} onDeleteSignal={handleDeleteSignal}
           />
         )}
@@ -213,6 +211,9 @@ export default function App() {
             signals={signals} virginSignals={virginSignals}
             signalTab={signalTab} setSignalTab={setSignalTab}
             onClearSignals={handleClearSignals} onDeleteSignal={handleDeleteSignal}
+            scannerRunning={scannerRunning} scannerConfig={scannerConfig} setScannerConfig={setScannerConfig}
+            onStartScanner={handleStartScanner} onStopScanner={handleStopScanner}
+            strategies={strategies} scannerLogs={scannerLogs}
           />
         )}
 

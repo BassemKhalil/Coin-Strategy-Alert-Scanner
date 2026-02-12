@@ -1,9 +1,15 @@
 import React, { useState } from 'react';
-import { Card, Tabs } from '../components/Common';
+import { Card, Tabs, StatusBadge } from '../components/Common';
 import { SignalRow } from '../components/SignalRow';
+import { ScannerControls } from '../components/ScannerControls';
 import { useSortable } from '../hooks/useSortable';
 
-export function SignalsPage({ signals, virginSignals, signalTab, setSignalTab, onClearSignals, onDeleteSignal }) {
+export function SignalsPage({
+  signals, virginSignals, signalTab, setSignalTab, onClearSignals, onDeleteSignal,
+  scannerRunning, scannerConfig, setScannerConfig,
+  onStartScanner, onStopScanner,
+  strategies, scannerLogs,
+}) {
   const displayedSignals = signalTab === 'virgin' ? virginSignals : signals;
   const { sortedData, getSortProps } = useSortable(displayedSignals);
   const [selectedIds, setSelectedIds] = useState(new Set());
@@ -32,6 +38,23 @@ export function SignalsPage({ signals, virginSignals, signalTab, setSignalTab, o
   };
 
   return (
+    <div className="signal-scanner-page">
+      <Card
+        title="Scanner Controls"
+        className="scanner-card"
+        actions={<StatusBadge active={scannerRunning} label={scannerRunning ? 'Running' : 'Stopped'} />}
+      >
+        <ScannerControls
+          config={scannerConfig}
+          setConfig={setScannerConfig}
+          running={scannerRunning}
+          onStart={onStartScanner}
+          onStop={onStopScanner}
+          strategies={strategies}
+          logs={scannerLogs}
+        />
+      </Card>
+
     <Card
       title="All Signals"
       actions={
@@ -98,5 +121,6 @@ export function SignalsPage({ signals, virginSignals, signalTab, setSignalTab, o
         </table>
       </div>
     </Card>
+    </div>
   );
 }
