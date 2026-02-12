@@ -288,42 +288,62 @@ class ListingsMonitor:
     async def get_binance_announcements(self) -> List[UpcomingListing]:
         """
         Fetch upcoming listings from Binance announcements.
-        Note: This requires parsing their announcement page or API.
+        Uses the Binance CMS API to find "Will List" announcements.
         """
         upcoming = []
-        
-        # Binance announcement API (unofficial, may change)
+
+        # Binance announcement API - catalog 48 = new listings
         data = await self._fetch_json(
             "https://www.binance.com/bapi/composite/v1/public/cms/article/list/query"
             "?type=1&pageNo=1&pageSize=20&catalogId=48"
         )
-        
-        if not data or 'data' not in data or 'catalogs' not in data['data']:
+
+        if not data or 'data' not in data:
             return upcoming
-        
-        now = datetime.utcnow()
-        
-        for article in data['data'].get('articles', []):
+
+        articles = data['data'].get('articles', [])
+        if not articles:
+            # Try alternate data structure
+            catalogs = data['data'].get('catalogs', [])
+            for catalog in catalogs:
+                articles.extend(catalog.get('articles', []))
+
+        for article in articles:
             title = article.get('title', '')
-            
+
             # Look for "Will List" announcements
-            if 'Will List' in title or 'will list' in title.lower():
-                # Try to extract coin symbol from title
-                # Common format: "Binance Will List CoinName (SYMBOL)"
-                match = re.search(r'\(([A-Z0-9]+)\)', title)
-                if match:
-                    symbol = match.group(1)
-                    
-                    # Try to find listing date/time in article
-                    release_date = datetime.fromtimestamp(article.get('releaseDate', 0) / 1000)
-                    
-                    # Estimate listing time (usually 1-3 days after announcement)
-                    # This is a rough estimate - real implementation would parse the article
-                    estimated_listing = release_date + timedelta(days=2)
-                    
+            if 'will list' in title.lower():
+                # Extract coin symbols from title
+                # Common formats: "Binance Will List CoinName (SYMBOL)"
+                # or "Binance Will List X (X), Y (Y), and Z (Z)"
+                matches = re.findall(r'\(([A-Z0-9]+)\)', title)
+                release_date = datetime.fromtimestamp(article.get('releaseDate', 0) / 1000)
+
+                for symbol in matches:
+                    # Skip common non-coin parenthetical text
+                    if symbol in ('UTC', 'API', 'USD', 'USDT', 'BTC', 'ETH', 'BNB'):
+                        continue
+
+                    # Try to extract date/time from title (e.g., "2025-01-15 10:00 UTC")
+                    date_match = re.search(
+                        r'(\d{4}-\d{2}-\d{2})\s+(\d{1,2}:\d{2})\s*\(?\s*UTC',
+                        title
+                    )
+                    if date_match:
+                        try:
+                            estimated_listing = datetime.strptime(
+                                f"{date_match.group(1)} {date_match.group(2)}",
+                                "%Y-%m-%d %H:%M"
+                            )
+                        except ValueError:
+                            estimated_listing = release_date + timedelta(days=1)
+                    else:
+                        # Estimate: usually listed 1-2 days after announcement
+                        estimated_listing = release_date + timedelta(days=1)
+
                     hours, countdown_text = UpcomingListing.calculate_countdown(estimated_listing)
-                    
-                    if hours > 0:  # Only include if not yet listed
+
+                    if hours > 0:
                         upcoming.append(UpcomingListing(
                             symbol=symbol,
                             base_asset=symbol,
@@ -335,50 +355,193 @@ class ListingsMonitor:
                             countdown_text=countdown_text,
                             source='official'
                         ))
-        
+
         return upcoming
-    
-    async def get_upcoming_from_aggregator(self) -> List[UpcomingListing]:
+
+    async def get_mexc_announcements(self) -> List[UpcomingListing]:
         """
-        Fetch upcoming listings from aggregator services.
-        Uses CoinMarketCal API or similar services.
+        Fetch upcoming listings from MEXC announcements.
+        Uses the MEXC announcement API.
         """
         upcoming = []
-        
-        # CoinGecko new coins (as a proxy for recent/upcoming listings)
+
         data = await self._fetch_json(
-            "https://api.coingecko.com/api/v3/coins/list?include_platform=false"
+            "https://www.mexc.com/api/platform/cms/article"
+            "?pageNum=1&pageSize=20&category=listing"
         )
-        
-        # Note: CoinGecko doesn't provide listing dates directly
-        # This is a placeholder for a real aggregator API
-        
+
+        if not data or 'data' not in data:
+            return upcoming
+
+        articles = data['data'].get('list', data['data'].get('articles', []))
+        if isinstance(data['data'], list):
+            articles = data['data']
+
+        for article in articles:
+            title = article.get('title', '') or article.get('name', '')
+
+            if 'listing' in title.lower() or 'will list' in title.lower():
+                matches = re.findall(r'\(([A-Z0-9]+)\)', title)
+
+                create_time = article.get('createTime', article.get('releaseDate', 0))
+                if isinstance(create_time, str):
+                    try:
+                        release_date = datetime.fromisoformat(create_time.replace('Z', '+00:00')).replace(tzinfo=None)
+                    except ValueError:
+                        release_date = datetime.utcnow()
+                elif create_time > 0:
+                    release_date = datetime.fromtimestamp(create_time / 1000)
+                else:
+                    release_date = datetime.utcnow()
+
+                for symbol in matches:
+                    if symbol in ('UTC', 'API', 'USD', 'USDT', 'MEX', 'MX'):
+                        continue
+
+                    date_match = re.search(
+                        r'(\d{4}-\d{2}-\d{2})\s+(\d{1,2}:\d{2})\s*\(?\s*UTC',
+                        title
+                    )
+                    if date_match:
+                        try:
+                            estimated_listing = datetime.strptime(
+                                f"{date_match.group(1)} {date_match.group(2)}",
+                                "%Y-%m-%d %H:%M"
+                            )
+                        except ValueError:
+                            estimated_listing = release_date + timedelta(hours=12)
+                    else:
+                        estimated_listing = release_date + timedelta(hours=12)
+
+                    hours, countdown_text = UpcomingListing.calculate_countdown(estimated_listing)
+
+                    if hours > 0:
+                        upcoming.append(UpcomingListing(
+                            symbol=symbol,
+                            base_asset=symbol,
+                            exchange='mexc',
+                            listing_date=estimated_listing,
+                            announcement_url=article.get('url', ''),
+                            trading_pairs=[f"{symbol}USDT"],
+                            countdown_hours=hours,
+                            countdown_text=countdown_text,
+                            source='official'
+                        ))
+
         return upcoming
-    
+
+    async def get_bybit_announcements(self) -> List[UpcomingListing]:
+        """
+        Fetch upcoming listings from ByBit announcements.
+        Uses the ByBit announcement API.
+        """
+        upcoming = []
+
+        data = await self._fetch_json(
+            "https://api.bybit.com/v5/announcements/index"
+            "?locale=en-US&type=new_crypto&limit=20"
+        )
+
+        if not data or 'result' not in data:
+            return upcoming
+
+        articles = data['result'].get('list', [])
+
+        for article in articles:
+            title = article.get('title', '')
+
+            if 'list' in title.lower() or 'launch' in title.lower():
+                matches = re.findall(r'\(([A-Z0-9]+)\)', title)
+
+                create_time = article.get('publishTime', article.get('dateTimestamp', 0))
+                if isinstance(create_time, str):
+                    try:
+                        release_date = datetime.fromisoformat(create_time.replace('Z', '+00:00')).replace(tzinfo=None)
+                    except ValueError:
+                        release_date = datetime.utcnow()
+                elif create_time > 0:
+                    release_date = datetime.fromtimestamp(create_time / 1000)
+                else:
+                    release_date = datetime.utcnow()
+
+                for symbol in matches:
+                    if symbol in ('UTC', 'API', 'USD', 'USDT', 'BTC', 'ETH'):
+                        continue
+
+                    date_match = re.search(
+                        r'(\d{4}-\d{2}-\d{2})\s+(\d{1,2}:\d{2})\s*\(?\s*UTC',
+                        title
+                    )
+                    if date_match:
+                        try:
+                            estimated_listing = datetime.strptime(
+                                f"{date_match.group(1)} {date_match.group(2)}",
+                                "%Y-%m-%d %H:%M"
+                            )
+                        except ValueError:
+                            estimated_listing = release_date + timedelta(days=1)
+                    else:
+                        estimated_listing = release_date + timedelta(days=1)
+
+                    hours, countdown_text = UpcomingListing.calculate_countdown(estimated_listing)
+
+                    if hours > 0:
+                        upcoming.append(UpcomingListing(
+                            symbol=symbol,
+                            base_asset=symbol,
+                            exchange='bybit',
+                            listing_date=estimated_listing,
+                            announcement_url=article.get('url', ''),
+                            trading_pairs=[f"{symbol}USDT"],
+                            countdown_hours=hours,
+                            countdown_text=countdown_text,
+                            source='official'
+                        ))
+
+        return upcoming
+
     async def get_all_upcoming_listings(self, exchanges: List[str] = None) -> List[UpcomingListing]:
         """Get all upcoming listings across exchanges"""
+        if exchanges is None:
+            exchanges = ['binance', 'mexc', 'bybit']
+
         all_upcoming = []
-        
-        try:
-            binance_upcoming = await self.get_binance_announcements()
-            all_upcoming.extend(binance_upcoming)
-        except Exception as e:
-            logger.error(f"Error fetching Binance announcements: {e}")
-        
-        try:
-            aggregator_upcoming = await self.get_upcoming_from_aggregator()
-            all_upcoming.extend(aggregator_upcoming)
-        except Exception as e:
-            logger.error(f"Error fetching aggregator listings: {e}")
-        
+
+        tasks = []
+        if 'binance' in exchanges:
+            tasks.append(('binance', self.get_binance_announcements()))
+        if 'mexc' in exchanges:
+            tasks.append(('mexc', self.get_mexc_announcements()))
+        if 'bybit' in exchanges:
+            tasks.append(('bybit', self.get_bybit_announcements()))
+
+        results = await asyncio.gather(*[t[1] for t in tasks], return_exceptions=True)
+
+        for (exchange, _), result in zip(tasks, results):
+            if isinstance(result, list):
+                all_upcoming.extend(result)
+                logger.info(f"Found {len(result)} upcoming listings from {exchange}")
+            else:
+                logger.error(f"Error fetching upcoming from {exchange}: {result}")
+
+        # Deduplicate by symbol+exchange
+        seen = set()
+        deduped = []
+        for listing in all_upcoming:
+            key = f"{listing.symbol}-{listing.exchange}"
+            if key not in seen:
+                seen.add(key)
+                deduped.append(listing)
+        all_upcoming = deduped
+
         # Sort by listing date, soonest first
         all_upcoming.sort(key=lambda x: x.listing_date)
-        
+
         # Update countdown values
         for listing in all_upcoming:
             listing.countdown_hours, listing.countdown_text = \
                 UpcomingListing.calculate_countdown(listing.listing_date)
-        
+
         return all_upcoming
     
     async def refresh_all(self, exchanges: List[str] = None) -> dict:

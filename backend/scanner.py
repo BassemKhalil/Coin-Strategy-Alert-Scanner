@@ -126,39 +126,55 @@ class ScannerService:
     async def scan_all(self) -> List[SignalResult]:
         """
         Scan all symbols across all configured exchanges and timeframes.
-        
+
         Returns list of SignalResults for symbols with active signals.
+        Checks self.running between batches so it can be stopped mid-scan.
         """
         all_signals = []
-        
+
         for exchange in self.config.exchanges:
+            if not self.running:
+                break
+
             symbols = self.symbols_cache.get(exchange, {})
-            
+
             for timeframe in self.config.timeframes:
-                logger.info(f"Scanning {len(symbols)} symbols on {exchange} ({timeframe})")
-                
-                # Scan in batches to avoid overwhelming the API
+                if not self.running:
+                    break
+
                 symbol_list = list(symbols.keys())
                 batch_size = 10
-                
+                total_batches = (len(symbol_list) + batch_size - 1) // batch_size
+
+                logger.info(f"Scanning {len(symbol_list)} symbols on {exchange} ({timeframe}) in {total_batches} batches")
+
+                # Scan in batches to avoid overwhelming the API
                 for i in range(0, len(symbol_list), batch_size):
+                    if not self.running:
+                        logger.info("Scanner stop requested, aborting scan")
+                        break
+
                     batch = symbol_list[i:i + batch_size]
-                    
+                    batch_num = i // batch_size + 1
+
+                    logger.info(f"[{exchange}/{timeframe}] Scanning batch {batch_num}/{total_batches}")
+
                     tasks = [
                         self.scan_symbol(exchange, symbol, timeframe)
                         for symbol in batch
                     ]
-                    
+
                     results = await asyncio.gather(*tasks, return_exceptions=True)
-                    
+
                     for symbol, result in zip(batch, results):
                         if isinstance(result, SignalResult) and result.signal != StrategySignal.NONE:
                             result.symbol = symbol
                             all_signals.append(result)
-                    
+
                     # Small delay between batches
-                    await asyncio.sleep(0.5)
-        
+                    if self.running:
+                        await asyncio.sleep(0.5)
+
         return all_signals
     
     async def process_signal(self, result: SignalResult, exchange: str) -> Optional[Signal]:

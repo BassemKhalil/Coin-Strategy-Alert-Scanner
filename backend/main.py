@@ -229,12 +229,20 @@ async def start_scanner(config: ScannerConfigRequest, background_tasks: Backgrou
 @app.post("/api/scanner/stop")
 async def stop_scanner():
     global scanner, scanner_task
-    
+
     if not scanner or not scanner.running:
         raise HTTPException(400, "Scanner not running")
-    
+
     scanner.stop()
-    
+
+    # Cancel the running task so asyncio.sleep/gather calls are interrupted immediately
+    if scanner_task and not scanner_task.done():
+        scanner_task.cancel()
+        try:
+            await scanner_task
+        except asyncio.CancelledError:
+            pass
+
     return {"status": "stopped"}
 
 

@@ -708,6 +708,16 @@ tr.signal-exit {
 }
 
 /* ============================================
+   SIGNAL SCANNER PAGE
+   ============================================ */
+
+.signal-scanner-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+/* ============================================
    LISTINGS PAGE
    ============================================ */
 
@@ -766,6 +776,25 @@ tr.signal-exit {
 @keyframes pulse-urgent {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.7; }
+}
+
+.countdown-badge.imminent {
+  background: var(--danger-bg);
+  color: var(--danger);
+  animation: pulse-urgent 0.5s infinite;
+}
+
+.source-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-primary);
+  color: white;
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-right: var(--space-sm);
 }
 
 .listing-soon {

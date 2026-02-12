@@ -155,19 +155,76 @@ function NewListingRow({ listing }) {
   );
 }
 
-function UpcomingListingRow({ listing, onDelete }) {
+function LiveCountdown({ targetDate }) {
+  const [countdown, setCountdown] = useState({ text: '', hours: 0, seconds: 0 });
+
+  useEffect(() => {
+    const update = () => {
+      const now = new Date();
+      const target = new Date(targetDate);
+      const diff = target - now;
+
+      if (diff <= 0) {
+        setCountdown({ text: 'Listed', hours: 0, seconds: 0 });
+        return;
+      }
+
+      const totalSeconds = Math.floor(diff / 1000);
+      const days = Math.floor(totalSeconds / 86400);
+      const hours = Math.floor((totalSeconds % 86400) / 3600);
+      const minutes = Math.floor((totalSeconds % 3600) / 60);
+      const secs = totalSeconds % 60;
+      const totalHours = diff / 3600000;
+
+      let text;
+      if (days > 0) {
+        text = `${days}d ${hours}h ${minutes}m ${secs}s`;
+      } else if (hours > 0) {
+        text = `${hours}h ${minutes}m ${secs}s`;
+      } else if (minutes > 0) {
+        text = `${minutes}m ${secs}s`;
+      } else {
+        text = `${secs}s`;
+      }
+
+      setCountdown({ text, hours: totalHours, seconds: totalSeconds });
+    };
+
+    update();
+    const interval = setInterval(update, 1000);
+    return () => clearInterval(interval);
+  }, [targetDate]);
+
   return (
-    <tr className={listing.countdown_hours < 24 ? 'listing-soon' : ''}>
+    <span className={`countdown-badge ${countdown.hours < 24 ? 'urgent' : ''} ${countdown.hours < 1 ? 'imminent' : ''}`}>
+      {countdown.text}
+    </span>
+  );
+}
+
+function UpcomingListingRow({ listing, onDelete }) {
+  const hoursLeft = (() => {
+    const diff = new Date(listing.listing_date) - new Date();
+    return diff > 0 ? diff / 3600000 : 0;
+  })();
+
+  return (
+    <tr className={hoursLeft < 24 ? 'listing-soon' : ''}>
       <td><span className="symbol">{listing.symbol}</span></td>
       <td><span className="exchange-badge">{listing.exchange}</span></td>
       <td className="countdown">
-        <span className={`countdown-badge ${listing.countdown_hours < 24 ? 'urgent' : ''}`}>{listing.countdown_text}</span>
+        <LiveCountdown targetDate={listing.listing_date} />
       </td>
       <td>{new Date(listing.listing_date).toLocaleString()}</td>
       <td>
+        {listing.source && listing.source !== 'manual' && <span className="source-badge">{listing.source}</span>}
         {listing.announcement_url && <a href={listing.announcement_url} target="_blank" rel="noopener noreferrer" className="link">Link ↗</a>}
       </td>
-      <td><button className="btn-icon" onClick={() => onDelete(listing.id)} title="Delete">✕</button></td>
+      <td>
+        {(!listing.source || listing.source === 'manual') && (
+          <button className="btn-icon" onClick={() => onDelete(listing.id)} title="Delete">✕</button>
+        )}
+      </td>
     </tr>
   );
 }
@@ -590,10 +647,16 @@ export default function App() {
           </div>
         </div>
         <nav className="nav">
-          {['dashboard', 'signals', 'listings', 'positions', 'settings'].map(tab => (
-            <button key={tab} className={`nav-btn ${activeTab === tab ? 'active' : ''}`}
-              onClick={() => { setActiveTab(tab); if (tab === 'listings') loadListings(); }}>
-              {tab.charAt(0).toUpperCase() + tab.slice(1)}
+          {[
+            { id: 'dashboard', label: 'Dashboard' },
+            { id: 'signals', label: 'Signal Scanner' },
+            { id: 'listings', label: 'Listings' },
+            { id: 'positions', label: 'Positions' },
+            { id: 'settings', label: 'Settings' },
+          ].map(tab => (
+            <button key={tab.id} className={`nav-btn ${activeTab === tab.id ? 'active' : ''}`}
+              onClick={() => { setActiveTab(tab.id); if (tab.id === 'listings') loadListings(); }}>
+              {tab.label}
             </button>
           ))}
         </nav>
@@ -606,11 +669,6 @@ export default function App() {
               <Card title="Total PnL" className="pnl-summary"><PnLCard pnl={pnl} /></Card>
               <Card title="Quick Check" className="quick-check"><SymbolChecker /></Card>
             </div>
-            <Card title="Scanner Controls" className="scanner-card"
-              actions={<StatusBadge active={scannerRunning} label={scannerRunning ? 'Running' : 'Stopped'} />}>
-              <ScannerControls config={scannerConfig} setConfig={setScannerConfig} running={scannerRunning}
-                onStart={handleStartScanner} onStop={handleStopScanner} />
-            </Card>
             <div className="dashboard-grid">
               <Card title="Recent Signals" className="signals-card"
                 actions={<Tabs tabs={[
@@ -641,16 +699,23 @@ export default function App() {
         )}
 
         {activeTab === 'signals' && (
-          <Card title="All Signals" actions={<Tabs tabs={[
-            { id: 'all', label: 'All Buy Signals', count: signals.length },
-            { id: 'virgin', label: 'Virgin Signals Only', count: virginSignals.length },
-          ]} activeTab={signalTab} onChange={setSignalTab} />}>
-            <div className="table-container full">
-              <table><thead><tr><th>Symbol</th><th>Exchange</th><th>Timeframe</th><th>Signal</th><th>Price</th><th>Time</th><th>Status</th></tr></thead>
-                <tbody>{displayedSignals.map((s, i) => <SignalRow key={s.id || i} signal={s} />)}</tbody>
-              </table>
-            </div>
-          </Card>
+          <div className="signal-scanner-page">
+            <Card title="Scanner Controls" className="scanner-card"
+              actions={<StatusBadge active={scannerRunning} label={scannerRunning ? 'Running' : 'Stopped'} />}>
+              <ScannerControls config={scannerConfig} setConfig={setScannerConfig} running={scannerRunning}
+                onStart={handleStartScanner} onStop={handleStopScanner} />
+            </Card>
+            <Card title="All Signals" actions={<Tabs tabs={[
+              { id: 'all', label: 'All Buy Signals', count: signals.length },
+              { id: 'virgin', label: 'Virgin Signals Only', count: virginSignals.length },
+            ]} activeTab={signalTab} onChange={setSignalTab} />}>
+              <div className="table-container full">
+                <table><thead><tr><th>Symbol</th><th>Exchange</th><th>Timeframe</th><th>Signal</th><th>Price</th><th>Time</th><th>Status</th></tr></thead>
+                  <tbody>{displayedSignals.map((s, i) => <SignalRow key={s.id || i} signal={s} />)}</tbody>
+                </table>
+              </div>
+            </Card>
+          </div>
         )}
 
         {activeTab === 'listings' && (
@@ -661,10 +726,10 @@ export default function App() {
               </button>}>
               <AddUpcomingListingForm onAdd={handleAddUpcomingListing} />
               <div className="table-container">
-                <table><thead><tr><th>Symbol</th><th>Exchange</th><th>Countdown</th><th>Listing Date</th><th>Link</th><th></th></tr></thead>
+                <table><thead><tr><th>Symbol</th><th>Exchange</th><th>Countdown</th><th>Listing Date</th><th>Source</th><th></th></tr></thead>
                   <tbody>
-                    {upcomingListings.map((l, i) => <UpcomingListingRow key={l.id || i} listing={l} onDelete={handleDeleteUpcomingListing} />)}
-                    {upcomingListings.length === 0 && <tr><td colSpan="6" className="empty">No upcoming listings</td></tr>}
+                    {upcomingListings.map((l, i) => <UpcomingListingRow key={l.id || `${l.symbol}-${l.exchange}-${i}`} listing={l} onDelete={handleDeleteUpcomingListing} />)}
+                    {upcomingListings.length === 0 && <tr><td colSpan="6" className="empty">{loadingListings ? 'Fetching from exchanges...' : 'No upcoming listings'}</td></tr>}
                   </tbody>
                 </table>
               </div>
