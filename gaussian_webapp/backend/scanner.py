@@ -111,7 +111,7 @@ class ScannerService:
             return None
         
         try:
-            df = await client.get_ohlcv(symbol, timeframe, limit=500)
+            df = await client.get_ohlcv(symbol, timeframe, limit=1000)
             
             if df.empty or len(df) < self.config.min_candles:
                 return None

@@ -237,7 +237,7 @@ async def check_symbol(request: SymbolCheckRequest):
     client = get_exchange_client(exchange)
     
     try:
-        df = await client.get_ohlcv(request.symbol, request.timeframe, limit=500)
+        df = await client.get_ohlcv(request.symbol, request.timeframe, limit=1000)
         await client.close()
         
         if df.empty:
