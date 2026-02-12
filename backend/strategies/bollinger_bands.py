@@ -45,7 +45,7 @@ class BollingerBandsStrategy(BaseStrategy):
         std_dev = self.get_param('std_dev')
 
         df['bb_middle'] = df['close'].rolling(window=period).mean()
-        df['bb_std'] = df['close'].rolling(window=period).std()
+        df['bb_std'] = df['close'].rolling(window=period).std(ddof=0)
         df['bb_upper'] = df['bb_middle'] + (df['bb_std'] * std_dev)
         df['bb_lower'] = df['bb_middle'] - (df['bb_std'] * std_dev)
 
