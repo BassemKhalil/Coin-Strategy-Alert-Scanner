@@ -2,12 +2,13 @@
 Gaussian Channel Strategy v3.1
 Ported from Pine Script v6 by @DonovanWall
 
-Uses cascaded EMA approximation for the Gaussian filter instead of
-the complex recursive multi-pole filter. This provides better entries.
+Uses recursive multi-pole IIR Gaussian filter matching TradingView's
+Pine Script implementation with binomial coefficient feedback terms.
 """
 
 import numpy as np
 import pandas as pd
+from math import comb
 from typing import Dict, List
 
 from strategies.base import BaseStrategy, StrategyParameter, SignalType
@@ -26,7 +27,7 @@ class GaussianChannelStrategy(BaseStrategy):
     @property
     def description(self) -> str:
         return (
-            "Uses cascaded EMA Gaussian filter with upper/lower bands. "
+            "Recursive multi-pole Gaussian filter with upper/lower bands. "
             "Long entry when price crosses above the upper band, "
             "exit when it crosses below."
         )
@@ -64,26 +65,39 @@ class GaussianChannelStrategy(BaseStrategy):
         return alpha
 
     @staticmethod
-    def _ema(data: np.ndarray, period: int) -> np.ndarray:
-        if period < 1:
-            period = 1
-        alpha = 2.0 / (period + 1)
-        ema = np.zeros(len(data))
-        ema[0] = data[0]
-        for i in range(1, len(data)):
-            ema[i] = alpha * data[i] + (1 - alpha) * ema[i - 1]
-        return ema
+    def _gaussian_filter(data: np.ndarray, alpha: float, poles: int) -> np.ndarray:
+        """
+        Recursive multi-pole Gaussian filter matching TradingView Pine Script.
 
-    def _gaussian_filter(self, data: np.ndarray, alpha: float, poles: int) -> np.ndarray:
-        ema_period = max(1, int(2 / alpha))
-        result = self._ema(data, ema_period)
-        if poles >= 2:
-            result = self._ema(result, ema_period)
-        if poles >= 3:
-            result = self._ema(result, ema_period)
-        if poles >= 4:
-            result = self._ema(result, ema_period)
-        return result
+        For p poles the IIR formula is:
+          filt[i] = α^p · src[i]
+                  + Σ(k=1..p) [(-1)^(k+1) · C(p,k) · (1-α)^k · filt[i-k]]
+
+        where C(p,k) is the binomial coefficient. Previous values that fall
+        before the start of the array are treated as 0 (matching Pine's nz()).
+        """
+        p = min(poles, 9)
+        n = len(data)
+        filt = np.zeros(n)
+
+        alpha_p = alpha ** p
+        one_minus_alpha = 1.0 - alpha
+
+        # Precompute feedback coefficients: (-1)^(k+1) * C(p,k) * (1-α)^k
+        coeffs = []
+        for k in range(1, p + 1):
+            sign = (-1) ** (k + 1)
+            coeffs.append(sign * comb(p, k) * (one_minus_alpha ** k))
+
+        for i in range(n):
+            val = alpha_p * data[i]
+            for k_idx, c in enumerate(coeffs):
+                j = i - (k_idx + 1)
+                if j >= 0:
+                    val += c * filt[j]
+            filt[i] = val
+
+        return filt
 
     def calculate(self, df: pd.DataFrame) -> pd.DataFrame:
         df = df.copy()

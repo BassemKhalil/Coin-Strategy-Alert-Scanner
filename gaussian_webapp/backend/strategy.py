@@ -2,12 +2,13 @@
 Gaussian Channel Strategy v3.1 - Core Logic
 Ported from Pine Script v6 by @DonovanWall
 
-Key change from v3.0: Uses cascaded EMA approximation for the Gaussian filter
-instead of the complex recursive multi-pole filter. This provides better entries.
+Uses recursive multi-pole IIR Gaussian filter matching TradingView's
+Pine Script implementation with binomial coefficient feedback terms.
 """
 
 import numpy as np
 import pandas as pd
+from math import comb
 from typing import Tuple, Optional, Dict, Any
 from dataclasses import dataclass, asdict
 from enum import Enum
@@ -27,7 +28,7 @@ class StrategyParams:
     multiplier: float = 1.414
     reduced_lag: bool = False
     fast_response: bool = False
-    
+
     def to_dict(self) -> dict:
         return asdict(self)
 
@@ -46,7 +47,7 @@ class SignalResult:
     timestamp: str
     is_first_trigger: bool = False
     total_historical_triggers: int = 0
-    
+
     def to_dict(self) -> dict:
         d = asdict(self)
         d['signal'] = self.signal.value
@@ -57,25 +58,25 @@ class SignalResult:
 class GaussianChannel:
     """
     Gaussian Channel Strategy v3.1
-    
-    Uses cascaded EMA approximation for the Gaussian filter.
-    The filter is created by applying EMA multiple times based on poles count.
+
+    Uses recursive multi-pole IIR Gaussian filter matching TradingView's
+    Pine Script with binomial coefficient feedback terms.
     """
-    
+
     def __init__(self, params: Optional[StrategyParams] = None):
         self.params = params or StrategyParams()
         self._validate_params()
-    
+
     def _validate_params(self):
         if not 1 <= self.params.poles <= 9:
             raise ValueError("Poles must be between 1 and 9")
         if self.params.period < 2:
             raise ValueError("Period must be at least 2")
-    
+
     def _calculate_alpha(self) -> float:
         """
         Calculate alpha for the Gaussian filter.
-        
+
         Formula from Pine Script v3.1:
         pi = math.asin(1) * 2
         beta = (1 - math.cos(2 * pi / period)) / (math.pow(1.414, 2/poles) - 1)
@@ -83,66 +84,47 @@ class GaussianChannel:
         """
         poles = self.params.poles
         period = self.params.period
-        
-        pi = np.pi  # Same as math.asin(1) * 2
+
+        pi = np.pi
         beta = (1 - np.cos(2 * pi / period)) / (np.power(1.414, 2 / poles) - 1)
         alpha = -beta + np.sqrt(beta * beta + 2 * beta)
-        
+
         return alpha
-    
-    def _ema(self, data: np.ndarray, period: int) -> np.ndarray:
+
+    @staticmethod
+    def _gaussian_filter(data: np.ndarray, alpha: float, poles: int) -> np.ndarray:
         """
-        Calculate Exponential Moving Average.
-        
-        EMA formula: EMA[i] = alpha * data[i] + (1 - alpha) * EMA[i-1]
-        where alpha = 2 / (period + 1)
+        Recursive multi-pole Gaussian filter matching TradingView Pine Script.
+
+        For p poles the IIR formula is:
+          filt[i] = α^p · src[i]
+                  + Σ(k=1..p) [(-1)^(k+1) · C(p,k) · (1-α)^k · filt[i-k]]
+
+        where C(p,k) is the binomial coefficient. Previous values that fall
+        before the start of the array are treated as 0 (matching Pine's nz()).
         """
-        if period < 1:
-            period = 1
-            
-        alpha = 2.0 / (period + 1)
-        ema = np.zeros(len(data))
-        ema[0] = data[0]
-        
-        for i in range(1, len(data)):
-            ema[i] = alpha * data[i] + (1 - alpha) * ema[i - 1]
-        
-        return ema
-    
-    def _gaussian_filter(self, data: np.ndarray, alpha: float, poles: int) -> np.ndarray:
-        """
-        Apply Gaussian filter using cascaded EMAs.
-        
-        From Pine Script v3.1:
-        gaussianFilter(data, a, p) =>
-            ema1 = ta.ema(data, int(2/a))
-            result = ema1
-            if p >= 2
-                result := ta.ema(result, int(2/a))
-            if p >= 3
-                result := ta.ema(result, int(2/a))
-            if p >= 4
-                result := ta.ema(result, int(2/a))
-            result
-        
-        The EMA period is int(2/alpha).
-        Apply EMA cascaded up to 'poles' times (max 4 in the Pine Script).
-        """
-        # Calculate EMA period from alpha
-        ema_period = max(1, int(2 / alpha))
-        
-        # Apply first EMA
-        result = self._ema(data, ema_period)
-        
-        # Apply cascaded EMAs based on poles (up to 4 as in Pine Script)
-        if poles >= 2:
-            result = self._ema(result, ema_period)
-        if poles >= 3:
-            result = self._ema(result, ema_period)
-        if poles >= 4:
-            result = self._ema(result, ema_period)
-        
-        return result
+        p = min(poles, 9)
+        n = len(data)
+        filt = np.zeros(n)
+
+        alpha_p = alpha ** p
+        one_minus_alpha = 1.0 - alpha
+
+        # Precompute feedback coefficients: (-1)^(k+1) * C(p,k) * (1-α)^k
+        coeffs = []
+        for k in range(1, p + 1):
+            sign = (-1) ** (k + 1)
+            coeffs.append(sign * comb(p, k) * (one_minus_alpha ** k))
+
+        for i in range(n):
+            val = alpha_p * data[i]
+            for k_idx, c in enumerate(coeffs):
+                j = i - (k_idx + 1)
+                if j >= 0:
+                    val += c * filt[j]
+            filt[i] = val
+
+        return filt
     
     def calculate(self, df: pd.DataFrame) -> pd.DataFrame:
         """
