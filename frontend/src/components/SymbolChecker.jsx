@@ -7,6 +7,7 @@ export function SymbolChecker({ strategies = [] }) {
   const [symbol, setSymbol] = useState('');
   const [timeframe, setTimeframe] = useState('1d');
   const [strategyName, setStrategyName] = useState('gaussian_channel');
+  const [onEveryTick, setOnEveryTick] = useState(false);
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
 
@@ -23,6 +24,7 @@ export function SymbolChecker({ strategies = [] }) {
           timeframe,
           strategy_name: strategyName,
           strategy_params: {},
+          on_every_tick: onEveryTick,
         }),
       });
       setResult(data);
@@ -51,6 +53,10 @@ export function SymbolChecker({ strategies = [] }) {
         <select value={strategyName} onChange={(e) => setStrategyName(e.target.value)}>
           {strategies.map(s => <option key={s.name} value={s.name}>{s.display_name}</option>)}
         </select>
+        <label className="checkbox-label" title="When enabled, uses the current forming candle for signals (like TradingView's 'On every tick'). When disabled, waits for the candle to close.">
+          <input type="checkbox" checked={onEveryTick} onChange={(e) => setOnEveryTick(e.target.checked)} />
+          Every tick
+        </label>
         <button className="btn btn-primary" onClick={handleCheck} disabled={loading}>
           {loading ? '...' : 'Check'}
         </button>

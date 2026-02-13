@@ -47,6 +47,7 @@ class ScannerConfigRequest(BaseModel):
     scan_interval_seconds: int = 300
     strategy_name: str = "gaussian_channel"
     strategy_params: Dict[str, Any] = {}
+    on_every_tick: bool = False
 
 
 class ManualTradeRequest(BaseModel):
@@ -63,6 +64,7 @@ class SymbolCheckRequest(BaseModel):
     timeframe: str = "1d"
     strategy_name: str = "gaussian_channel"
     strategy_params: Dict[str, Any] = {}
+    on_every_tick: bool = False
 
 
 class UpcomingListingRequest(BaseModel):
@@ -218,6 +220,7 @@ async def start_scanner(config: ScannerConfigRequest):
         scan_interval_seconds=config.scan_interval_seconds,
         strategy_name=config.strategy_name,
         strategy_params=config.strategy_params,
+        on_every_tick=config.on_every_tick,
     )
 
     scanner = ScannerService(scan_config, db)
@@ -325,7 +328,8 @@ async def check_symbol(request: SymbolCheckRequest):
             raise InsufficientDataError(request.symbol, len(df), 30)
 
         strategy = get_strategy(request.strategy_name, **request.strategy_params)
-        result = strategy.get_signal(df, request.symbol, request.timeframe)
+        result = strategy.get_signal(df, request.symbol, request.timeframe,
+                                     on_every_tick=request.on_every_tick)
 
         return result.to_dict()
     except PortfolioToolsError:

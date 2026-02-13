@@ -145,13 +145,19 @@ class BaseStrategy(ABC):
         """Determine position status from the last row."""
         pass
 
-    def get_signal(self, df: pd.DataFrame, symbol: str, timeframe: str) -> SignalResult:
+    def get_signal(self, df: pd.DataFrame, symbol: str, timeframe: str,
+                   on_every_tick: bool = False) -> SignalResult:
         """
         Get current signal for a symbol.
 
-        Uses the second-to-last row (last completed candle) for signal detection
-        to avoid false triggers from still-forming candles. The last row is only
-        used for current indicator values display.
+        When on_every_tick=False (default / "On Close"):
+            Uses the second-to-last row (last completed candle) for signal
+            detection to avoid false triggers from still-forming candles.
+
+        When on_every_tick=True:
+            Uses the last row (current forming candle) for both signal
+            detection and indicator display, matching TradingView's
+            "On every tick" behaviour.
         """
         result = self.calculate(df)
 
@@ -162,19 +168,23 @@ class BaseStrategy(ABC):
                 timestamp=str(result.index[-1]),
             )
 
-        # Use the COMPLETED candle (second-to-last) for signal detection
-        completed = result.iloc[-2]
-        # Use the current candle for indicator display
-        current = result.iloc[-1]
+        if on_every_tick:
+            # Use the current (forming) candle for everything
+            signal_row = result.iloc[-1]
+            display_row = result.iloc[-1]
+            trigger_data = result
+        else:
+            # Use the COMPLETED candle (second-to-last) for signal detection
+            signal_row = result.iloc[-2]
+            display_row = result.iloc[-1]
+            trigger_data = result.iloc[:-1]
 
-        indicators = self._extract_indicators(current)
-        position_status = self._get_position_status(current)
+        indicators = self._extract_indicators(display_row)
+        position_status = self._get_position_status(display_row)
 
-        # Count triggers only from completed candles (exclude the forming candle)
-        completed_data = result.iloc[:-1]
-        long_entries = completed_data[completed_data['signal'] == SignalType.LONG_ENTRY.value]
+        long_entries = trigger_data[trigger_data['signal'] == SignalType.LONG_ENTRY.value]
         total_triggers = len(long_entries)
-        signal_value = int(completed['signal'])
+        signal_value = int(signal_row['signal'])
         is_first = (signal_value == SignalType.LONG_ENTRY.value) and total_triggers == 1
 
         return SignalResult(
@@ -182,10 +192,10 @@ class BaseStrategy(ABC):
             timeframe=timeframe,
             strategy=self.name,
             signal=SignalType(signal_value),
-            close=float(current['close']),
+            close=float(display_row['close']),
             indicator_values=indicators,
             position_status=position_status,
-            timestamp=str(completed_data.index[-1]),
+            timestamp=str(trigger_data.index[-1]),
             is_first_trigger=is_first,
             total_historical_triggers=total_triggers,
             # Backward compat

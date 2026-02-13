@@ -80,6 +80,18 @@ export function ScannerControls({ config, setConfig, running, onStart, onStop, s
             onChange={(e) => setConfig({ ...config, scan_interval_seconds: parseInt(e.target.value) })}
             disabled={running} min={30} />
         </div>
+        <div className="control-group">
+          <label>Signal Timing</label>
+          <label className="checkbox-label" title="When enabled, uses the current forming candle for signals (like TradingView's 'On every tick'). When disabled, waits for the candle to close.">
+            <input
+              type="checkbox"
+              checked={config.on_every_tick || false}
+              onChange={(e) => setConfig({ ...config, on_every_tick: e.target.checked })}
+              disabled={running}
+            />
+            On every tick
+          </label>
+        </div>
         {strategyParams.map(param => (
           <div className="control-group" key={param.name}>
             <label>{param.display_name}</label>

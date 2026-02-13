@@ -29,6 +29,7 @@ class ScanConfig:
     scan_interval_seconds: int = 60
     strategy_name: str = "gaussian_channel"
     strategy_params: Dict = field(default_factory=dict)
+    on_every_tick: bool = False
 
     def __post_init__(self):
         if self.exchanges is None:
@@ -114,7 +115,8 @@ class ScannerService:
             df = await client.get_ohlcv(symbol, timeframe, limit=1000)
             if df.empty or len(df) < self.config.min_candles:
                 return None
-            result = self.strategy.get_signal(df, symbol, timeframe)
+            result = self.strategy.get_signal(df, symbol, timeframe,
+                                               on_every_tick=self.config.on_every_tick)
             return result
         except Exception as e:
             logger.error(f"Error scanning {symbol} on {exchange}: {e}")
