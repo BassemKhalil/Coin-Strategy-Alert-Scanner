@@ -20,20 +20,25 @@ export function NewListingRow({ listing }) {
 }
 
 export function UpcomingListingRow({ listing, onDelete }) {
+  const countdownUrl = listing.countdown_url || listing.announcement_url;
   return (
-    <tr className={listing.countdown_hours < 24 ? 'listing-soon' : ''}>
+    <tr>
       <td><span className="symbol">{listing.symbol}</span></td>
       <td><span className="exchange-badge">{listing.exchange}</span></td>
       <td className="countdown">
-        <span className={`countdown-badge ${listing.countdown_hours < 24 ? 'urgent' : ''}`}>
-          {listing.countdown_text}
-        </span>
+        {countdownUrl ? (
+          <a href={countdownUrl} target="_blank" rel="noopener noreferrer" className="countdown-link">
+            View Countdown &#x2197;
+          </a>
+        ) : (
+          <span className="countdown-badge">Pending</span>
+        )}
       </td>
-      <td>{new Date(listing.listing_date).toLocaleString()}</td>
+      <td>{listing.listing_date ? new Date(listing.listing_date).toLocaleString() : 'See announcement'}</td>
       <td>
         {listing.announcement_url && (
           <a href={listing.announcement_url} target="_blank" rel="noopener noreferrer" className="link">
-            Link &#x2197;
+            Announcement &#x2197;
           </a>
         )}
       </td>

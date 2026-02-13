@@ -784,6 +784,21 @@ tr.signal-exit {
   animation: pulse-urgent 0.5s infinite;
 }
 
+.countdown-link {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-primary);
+  color: white;
+  font-weight: 600;
+  font-size: 0.85rem;
+  text-decoration: none;
+}
+
+.countdown-link:hover {
+  opacity: 0.85;
+}
+
 .source-badge {
   display: inline-block;
   padding: 2px 8px;

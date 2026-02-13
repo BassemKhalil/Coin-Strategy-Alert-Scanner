@@ -47,31 +47,30 @@ class UpcomingListing:
     symbol: str
     base_asset: str
     exchange: str
-    listing_date: datetime
+    listing_date: Optional[datetime]
     announcement_url: Optional[str]
     trading_pairs: List[str]
     countdown_hours: float
     countdown_text: str
     source: str
 
+    # Exchange-specific pages where users can see official countdowns
+    COUNTDOWN_URLS = {
+        'binance': 'https://www.binance.com/en/support/announcement/new-cryptocurrency-listing?c=48&navId=48',
+        'mexc': 'https://www.mexc.com/new-listings',
+        'bybit': 'https://announcements.bybit.com/en/new-coin/',
+    }
+
     def to_dict(self) -> dict:
         d = asdict(self)
-        d['listing_date'] = self.listing_date.isoformat()
+        d['listing_date'] = self.listing_date.isoformat() if self.listing_date else None
+        # Always provide a countdown_url: prefer the specific announcement, fall
+        # back to the exchange's general countdown / new-listings page.
+        d['countdown_url'] = (
+            self.announcement_url
+            or self.COUNTDOWN_URLS.get(self.exchange, '')
+        )
         return d
-
-    @staticmethod
-    def calculate_countdown(listing_date: datetime) -> tuple:
-        now = datetime.utcnow()
-        delta = listing_date - now
-        if delta.total_seconds() <= 0:
-            return 0, "Listed"
-        hours = delta.total_seconds() / 3600
-        if hours < 1:
-            return hours, f"{int(delta.total_seconds() / 60)}m"
-        elif hours < 24:
-            return hours, f"{int(hours)}h {int((hours % 1) * 60)}m"
-        else:
-            return hours, f"{int(hours / 24)}d {int(hours % 24)}h"
 
 
 class ListingsMonitor:
@@ -266,37 +265,20 @@ class ListingsMonitor:
 
             if 'will list' in title.lower():
                 matches = re.findall(r'\(([A-Z0-9]+)\)', title)
-                release_date = datetime.fromtimestamp(article.get('releaseDate', 0) / 1000)
+                announcement_url = f"https://www.binance.com/en/support/announcement/{article.get('code', '')}"
 
                 for symbol in matches:
                     if symbol in ('UTC', 'API', 'USD', 'USDT', 'BTC', 'ETH', 'BNB'):
                         continue
 
-                    date_match = re.search(
-                        r'(\d{4}-\d{2}-\d{2})\s+(\d{1,2}:\d{2})\s*\(?\s*UTC',
-                        title
-                    )
-                    if date_match:
-                        try:
-                            estimated_listing = datetime.strptime(
-                                f"{date_match.group(1)} {date_match.group(2)}",
-                                "%Y-%m-%d %H:%M"
-                            )
-                        except ValueError:
-                            estimated_listing = release_date + timedelta(days=1)
-                    else:
-                        estimated_listing = release_date + timedelta(days=1)
-
-                    hours, text = UpcomingListing.calculate_countdown(estimated_listing)
-
-                    if hours > 0:
-                        upcoming.append(UpcomingListing(
-                            symbol=symbol, base_asset=symbol, exchange='binance',
-                            listing_date=estimated_listing,
-                            announcement_url=f"https://www.binance.com/en/support/announcement/{article.get('code', '')}",
-                            trading_pairs=[f"{symbol}USDT"],
-                            countdown_hours=hours, countdown_text=text, source='official',
-                        ))
+                    upcoming.append(UpcomingListing(
+                        symbol=symbol, base_asset=symbol, exchange='binance',
+                        listing_date=None,
+                        announcement_url=announcement_url,
+                        trading_pairs=[f"{symbol}USDT"],
+                        countdown_hours=0, countdown_text='See exchange',
+                        source='official',
+                    ))
 
         return upcoming
 
@@ -321,48 +303,20 @@ class ListingsMonitor:
 
             if 'listing' in title.lower() or 'will list' in title.lower():
                 matches = re.findall(r'\(([A-Z0-9]+)\)', title)
-
-                create_time = article.get('createTime', article.get('releaseDate', 0))
-                if isinstance(create_time, str):
-                    try:
-                        release_date = datetime.fromisoformat(create_time.replace('Z', '+00:00')).replace(tzinfo=None)
-                    except ValueError:
-                        release_date = datetime.utcnow()
-                elif create_time > 0:
-                    release_date = datetime.fromtimestamp(create_time / 1000)
-                else:
-                    release_date = datetime.utcnow()
+                announcement_url = article.get('url', '')
 
                 for symbol in matches:
                     if symbol in ('UTC', 'API', 'USD', 'USDT', 'MEX', 'MX'):
                         continue
 
-                    date_match = re.search(
-                        r'(\d{4}-\d{2}-\d{2})\s+(\d{1,2}:\d{2})\s*\(?\s*UTC',
-                        title
-                    )
-                    if date_match:
-                        try:
-                            estimated_listing = datetime.strptime(
-                                f"{date_match.group(1)} {date_match.group(2)}",
-                                "%Y-%m-%d %H:%M"
-                            )
-                        except ValueError:
-                            estimated_listing = release_date + timedelta(hours=12)
-                    else:
-                        estimated_listing = release_date + timedelta(hours=12)
-
-                    hours, countdown_text = UpcomingListing.calculate_countdown(estimated_listing)
-
-                    if hours > 0:
-                        upcoming.append(UpcomingListing(
-                            symbol=symbol, base_asset=symbol, exchange='mexc',
-                            listing_date=estimated_listing,
-                            announcement_url=article.get('url', ''),
-                            trading_pairs=[f"{symbol}USDT"],
-                            countdown_hours=hours, countdown_text=countdown_text,
-                            source='official'
-                        ))
+                    upcoming.append(UpcomingListing(
+                        symbol=symbol, base_asset=symbol, exchange='mexc',
+                        listing_date=None,
+                        announcement_url=announcement_url,
+                        trading_pairs=[f"{symbol}USDT"],
+                        countdown_hours=0, countdown_text='See exchange',
+                        source='official'
+                    ))
 
         return upcoming
 
@@ -385,48 +339,20 @@ class ListingsMonitor:
 
             if 'list' in title.lower() or 'launch' in title.lower():
                 matches = re.findall(r'\(([A-Z0-9]+)\)', title)
-
-                create_time = article.get('publishTime', article.get('dateTimestamp', 0))
-                if isinstance(create_time, str):
-                    try:
-                        release_date = datetime.fromisoformat(create_time.replace('Z', '+00:00')).replace(tzinfo=None)
-                    except ValueError:
-                        release_date = datetime.utcnow()
-                elif create_time > 0:
-                    release_date = datetime.fromtimestamp(create_time / 1000)
-                else:
-                    release_date = datetime.utcnow()
+                announcement_url = article.get('url', '')
 
                 for symbol in matches:
                     if symbol in ('UTC', 'API', 'USD', 'USDT', 'BTC', 'ETH'):
                         continue
 
-                    date_match = re.search(
-                        r'(\d{4}-\d{2}-\d{2})\s+(\d{1,2}:\d{2})\s*\(?\s*UTC',
-                        title
-                    )
-                    if date_match:
-                        try:
-                            estimated_listing = datetime.strptime(
-                                f"{date_match.group(1)} {date_match.group(2)}",
-                                "%Y-%m-%d %H:%M"
-                            )
-                        except ValueError:
-                            estimated_listing = release_date + timedelta(days=1)
-                    else:
-                        estimated_listing = release_date + timedelta(days=1)
-
-                    hours, countdown_text = UpcomingListing.calculate_countdown(estimated_listing)
-
-                    if hours > 0:
-                        upcoming.append(UpcomingListing(
-                            symbol=symbol, base_asset=symbol, exchange='bybit',
-                            listing_date=estimated_listing,
-                            announcement_url=article.get('url', ''),
-                            trading_pairs=[f"{symbol}USDT"],
-                            countdown_hours=hours, countdown_text=countdown_text,
-                            source='official'
-                        ))
+                    upcoming.append(UpcomingListing(
+                        symbol=symbol, base_asset=symbol, exchange='bybit',
+                        listing_date=None,
+                        announcement_url=announcement_url,
+                        trading_pairs=[f"{symbol}USDT"],
+                        countdown_hours=0, countdown_text='See exchange',
+                        source='official'
+                    ))
 
         return upcoming
 
@@ -463,11 +389,8 @@ class ListingsMonitor:
                 deduped.append(listing)
         all_upcoming = deduped
 
-        all_upcoming.sort(key=lambda x: x.listing_date)
-
-        for listing in all_upcoming:
-            listing.countdown_hours, listing.countdown_text = \
-                UpcomingListing.calculate_countdown(listing.listing_date)
+        # Sort: listings with dates first (chronological), then dateless ones
+        all_upcoming.sort(key=lambda x: (x.listing_date is None, x.listing_date or datetime.max))
 
         return all_upcoming
 
