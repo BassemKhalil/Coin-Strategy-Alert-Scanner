@@ -169,14 +169,14 @@ class BaseStrategy(ABC):
             )
 
         if on_every_tick:
-            # Use the current (forming) candle for everything
+            # Use the current (forming) candle for signals AND indicators
             signal_row = result.iloc[-1]
             display_row = result.iloc[-1]
             trigger_data = result
         else:
-            # Use the COMPLETED candle (second-to-last) for signal detection
+            # Use the last COMPLETED (closed) candle for signals AND indicators
             signal_row = result.iloc[-2]
-            display_row = result.iloc[-1]
+            display_row = result.iloc[-2]
             trigger_data = result.iloc[:-1]
 
         indicators = self._extract_indicators(display_row)
